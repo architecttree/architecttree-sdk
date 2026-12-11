@@ -112,6 +112,9 @@ impl Ros2 for FakeRos2 {
         if service.ends_with("/get_parameters") {
             return Ok(json!({"values": [{"type": 3, "double_value": 5.0}]}));
         }
+        if service.ends_with("/get_state") {
+            return Ok(json!({"current_state": {"id": 3, "label": "active"}}));
+        }
         if service.ends_with("/set_parameters") {
             return Ok(json!({"results": [{"successful": true, "reason": ""}]}));
         }
@@ -413,6 +416,26 @@ async fn is_read_only_by_default() {
         called[0].1.as_deref(),
         Some("rcl_interfaces/srv/GetParameters")
     );
+}
+
+#[tokio::test]
+async fn calls_services_that_only_read_without_allow_write() {
+    let r = start(false, &[]).await;
+    let (mut c, _) = paired(&r).await;
+    let service = json!({"kind": "ros2.service", "name": "/planner/get_state", "type": "lifecycle_msgs/srv/GetState"});
+    let m = c
+        .ask(json!({"op": "call", "id": 7, "endpoint": service, "request": {}}))
+        .await;
+    assert_eq!(
+        m,
+        json!({"op": "reply", "id": 7, "response": {"current_state": {"id": 3, "label": "active"}}})
+    );
+    // Without the type the agent cannot tell that it only reads.
+    let service = json!({"kind": "ros2.service", "name": "/planner/get_state"});
+    let m = c
+        .ask(json!({"op": "call", "id": 8, "endpoint": service, "request": {}}))
+        .await;
+    assert_eq!(m["code"], "write_not_allowed");
 }
 
 #[tokio::test]

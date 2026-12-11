@@ -56,7 +56,9 @@ The same settings can go in `~/.config/architecttree-link/config.toml`
   `~/.config/architecttree-link/tokens.json`.
 - By default it only reads. Publishing, service calls and parameter changes
   need `--allow-write` (or `--write-topic`), and the editor shows when a
-  connection may write.
+  connection may write. Services that only read (a managed node's
+  `get_state`, reading parameters) are called without it, when the browser
+  names their type.
 
 ## The protocol
 

@@ -19,6 +19,18 @@ pub const LARGE_TYPES: &[&str] = &[
     "nav_msgs/msg/OccupancyGrid",
 ];
 
+/// Service types that only read: called without write access. The caller
+/// must name the type, so that a server of another type is not reached.
+pub const READ_ONLY_SERVICES: &[&str] = &[
+    "lifecycle_msgs/srv/GetState",
+    "lifecycle_msgs/srv/GetAvailableStates",
+    "lifecycle_msgs/srv/GetAvailableTransitions",
+    "rcl_interfaces/srv/GetParameters",
+    "rcl_interfaces/srv/ListParameters",
+    "rcl_interfaces/srv/DescribeParameters",
+    "rcl_interfaces/srv/GetParameterTypes",
+];
+
 /// A failure, with the code the browser gets.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkError {

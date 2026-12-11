@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::auth::{Pairing, TokenStore, host_allowed, origin_allowed};
-use crate::backend::{LinkError, Received, Ros2, Subscription};
+use crate::backend::{LinkError, READ_ONLY_SERVICES, Received, Ros2, Subscription};
 use crate::params;
 use crate::protocol::{
     AgentMessage, ClientMessage, Endpoint, ErrorCode, PROTOCOL, ROS2_SERVICE, ROS2_TOPIC, Summary,
@@ -439,9 +439,17 @@ impl Session {
     }
 
     async fn call(&mut self, id: u64, endpoint: Endpoint, request: Json, timeout: Option<f64>) {
-        if let Err(m) = Self::check_kind(Some(id), &endpoint, ROS2_SERVICE)
-            .and_then(|_| self.check_write(Some(id), &endpoint.name))
-        {
+        let reads = endpoint
+            .ty
+            .as_deref()
+            .is_some_and(|t| READ_ONLY_SERVICES.contains(&t));
+        if let Err(m) = Self::check_kind(Some(id), &endpoint, ROS2_SERVICE).and_then(|_| {
+            if reads {
+                Ok(())
+            } else {
+                self.check_write(Some(id), &endpoint.name)
+            }
+        }) {
             return self.send(m).await;
         }
         let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);

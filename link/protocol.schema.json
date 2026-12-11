@@ -102,7 +102,7 @@
           }
         },
         {
-          "description": "Calls a service. Needs write access.",
+          "description": "Calls a service. Needs write access, except for service types that only read (lifecycle_msgs/srv/GetState and the like) when the type is given.",
           "type": "object",
           "required": ["op", "id", "endpoint"],
           "additionalProperties": false,
