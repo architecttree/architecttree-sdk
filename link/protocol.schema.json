@@ -1,0 +1,305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://architecttree.com/schemas/architecttree-link-1.json",
+  "title": "architecttree-link/1",
+  "description": "The messages between the ArchitectTree editor (a browser) and the agent architecttree-link, over a WebSocket on ws://127.0.0.1:7447: one JSON object per message, told apart by op. The browser sends hello first; without a valid token the agent answers pair_required and shows a six-digit code in its terminal, which the browser sends with pair. Values of messages are JSON: a struct is an object, an array or sequence an array, an integer beyond 2^53 a string, a float that is not finite \"NaN\", \"Infinity\" or \"-Infinity\". Fields a published value leaves out take their defaults.",
+  "oneOf": [
+    { "$ref": "#/$defs/clientMessage" },
+    { "$ref": "#/$defs/agentMessage" }
+  ],
+  "$defs": {
+    "id": { "type": "integer", "minimum": 0 },
+    "endpoint": {
+      "type": "object",
+      "required": ["kind", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "description": "ros2.topic and ros2.service now; rtm.dataport, rtm.serviceport and rtm.config with OpenRTM-aist.",
+          "type": "string"
+        },
+        "name": { "description": "The fully qualified name: /scan.", "type": "string" },
+        "type": {
+          "description": "pkg/msg/Name or pkg/srv/Name. Left out: the type the running system uses.",
+          "type": "string"
+        }
+      }
+    },
+    "clientMessage": {
+      "description": "From the browser to the agent.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "protocol"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "hello" },
+            "protocol": { "const": 1 },
+            "token": { "description": "From an earlier pairing.", "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "code"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "pair" },
+            "code": { "type": "string", "pattern": "^[0-9]{6}$" }
+          }
+        },
+        {
+          "description": "The graph now; afterwards the agent sends it again whenever it changes.",
+          "type": "object",
+          "required": ["op"],
+          "additionalProperties": false,
+          "properties": { "op": { "const": "graph" } }
+        },
+        {
+          "description": "Definitions of types from the model (.msg and .srv texts by name) for types the machine does not have. No answer.",
+          "type": "object",
+          "required": ["op", "definitions"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "types" },
+            "definitions": { "type": "object", "additionalProperties": { "type": "string" } }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "id", "endpoint"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "subscribe" },
+            "id": { "$ref": "#/$defs/id" },
+            "endpoint": { "$ref": "#/$defs/endpoint" },
+            "maxRate": {
+              "description": "Samples per second at most, the latest kept (default 10). 0: every sample.",
+              "type": "number",
+              "minimum": 0
+            },
+            "summary": {
+              "description": "Only size and rate, no values. Default: true for images, point clouds and occupancy grids.",
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "id"],
+          "additionalProperties": false,
+          "properties": { "op": { "const": "unsubscribe" }, "id": { "$ref": "#/$defs/id" } }
+        },
+        {
+          "description": "Needs write access. With an id, the agent answers published.",
+          "type": "object",
+          "required": ["op", "endpoint", "value"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "publish" },
+            "id": { "$ref": "#/$defs/id" },
+            "endpoint": { "$ref": "#/$defs/endpoint" },
+            "value": { "type": "object" }
+          }
+        },
+        {
+          "description": "Calls a service. Needs write access.",
+          "type": "object",
+          "required": ["op", "id", "endpoint"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "call" },
+            "id": { "$ref": "#/$defs/id" },
+            "endpoint": { "$ref": "#/$defs/endpoint" },
+            "request": { "type": "object" },
+            "timeout": { "description": "Seconds (default 5, at most 60).", "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        {
+          "description": "Reads (get) or sets (set, needs write access) parameters of a node.",
+          "type": "object",
+          "required": ["op", "id", "node"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "param" },
+            "id": { "$ref": "#/$defs/id" },
+            "node": { "description": "The node's fully qualified name: /planner.", "type": "string" },
+            "get": { "type": "array", "items": { "type": "string" } },
+            "set": { "type": "object" }
+          }
+        }
+      ]
+    },
+    "topicRef": {
+      "type": "object",
+      "required": ["topic", "type"],
+      "additionalProperties": false,
+      "properties": { "topic": { "type": "string" }, "type": { "type": "string" } }
+    },
+    "serviceRef": {
+      "type": "object",
+      "required": ["service", "type"],
+      "additionalProperties": false,
+      "properties": { "service": { "type": "string" }, "type": { "type": "string" } }
+    },
+    "ros2Graph": {
+      "type": "object",
+      "required": ["nodes", "topics"],
+      "additionalProperties": false,
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "namespace", "publishers", "subscribers", "services", "clients"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "namespace": { "type": "string" },
+              "publishers": { "type": "array", "items": { "$ref": "#/$defs/topicRef" } },
+              "subscribers": { "type": "array", "items": { "$ref": "#/$defs/topicRef" } },
+              "services": { "type": "array", "items": { "$ref": "#/$defs/serviceRef" } },
+              "clients": { "type": "array", "items": { "$ref": "#/$defs/serviceRef" } }
+            }
+          }
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "types", "publishers", "subscribers"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "types": { "type": "array", "items": { "type": "string" } },
+              "publishers": { "type": "integer", "minimum": 0 },
+              "subscribers": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "agentMessage": {
+      "description": "From the agent to the browser.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "agent", "protocol", "backends", "write"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "hello" },
+            "agent": { "description": "The agent's version.", "type": "string" },
+            "protocol": { "const": 1 },
+            "backends": { "type": "array", "items": { "enum": ["ros2", "openrtm"] } },
+            "write": { "description": "Whether this connection may write to the running system.", "type": "boolean" },
+            "writeTopics": {
+              "description": "When only these topics and services may be written.",
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op"],
+          "additionalProperties": false,
+          "properties": { "op": { "const": "pair_required" } }
+        },
+        {
+          "type": "object",
+          "required": ["op", "token"],
+          "additionalProperties": false,
+          "properties": { "op": { "const": "paired" }, "token": { "type": "string" } }
+        },
+        {
+          "type": "object",
+          "required": ["op", "ros2"],
+          "additionalProperties": false,
+          "properties": { "op": { "const": "graph" }, "ros2": { "$ref": "#/$defs/ros2Graph" } }
+        },
+        {
+          "type": "object",
+          "required": ["op", "id", "type"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "subscribed" },
+            "id": { "$ref": "#/$defs/id" },
+            "type": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "sub", "t", "rate"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "sample" },
+            "sub": { "$ref": "#/$defs/id" },
+            "t": { "description": "When the agent received it: seconds since 1970.", "type": "number" },
+            "value": { "type": "object" },
+            "rate": { "description": "Samples received per second lately.", "type": "number", "minimum": 0 },
+            "summary": {
+              "type": "object",
+              "required": ["size"],
+              "additionalProperties": false,
+              "properties": { "size": { "description": "About how many bytes.", "type": "integer", "minimum": 0 } }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "id"],
+          "additionalProperties": false,
+          "properties": { "op": { "const": "published" }, "id": { "$ref": "#/$defs/id" } }
+        },
+        {
+          "type": "object",
+          "required": ["op", "id", "response"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "reply" },
+            "id": { "$ref": "#/$defs/id" },
+            "response": { "type": "object" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "id"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "params" },
+            "id": { "$ref": "#/$defs/id" },
+            "values": { "description": "For get: by name, null when not set.", "type": "object" },
+            "results": {
+              "description": "For set: by name, null when set, else the reason.",
+              "type": "object",
+              "additionalProperties": { "type": ["string", "null"] }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "code", "message"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "error" },
+            "id": { "$ref": "#/$defs/id" },
+            "code": {
+              "enum": [
+                "bad_request",
+                "protocol_unsupported",
+                "unauthorized",
+                "pairing_failed",
+                "write_not_allowed",
+                "type_not_found",
+                "not_found",
+                "unsupported_endpoint",
+                "timeout",
+                "backend"
+              ]
+            },
+            "message": { "type": "string" }
+          }
+        }
+      ]
+    }
+  }
+}

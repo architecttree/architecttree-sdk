@@ -1,0 +1,568 @@
+//! The WebSocket side of the agent with a fake ROS 2: who may connect,
+//! pairing, read-only by default, subscriptions thinned to their rate.
+//! Every message the agent sends is checked against protocol.schema.json.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use architecttree_link::auth::{Pairing, TokenStore};
+use architecttree_link::backend::{LinkError, Received, Ros2, Subscription};
+use architecttree_link::protocol::{ErrorCode, Ros2Graph, Ros2Node, TopicRef};
+use architecttree_link::server::{Agent, Settings, serve};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value as Json, json};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{self, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+const ORIGIN: &str = "https://architecttree.com";
+
+/// A ROS 2 of one node `/talker` publishing `/chatter`; what is
+/// published or called is recorded.
+#[derive(Default)]
+struct FakeRos2 {
+    published: Mutex<Vec<(String, Json)>>,
+    called: Mutex<Vec<(String, Option<String>, Json)>>,
+    feeds: Mutex<Vec<mpsc::Sender<Received>>>,
+    types: Mutex<BTreeMap<String, String>>,
+    graph: Mutex<Option<watch::Sender<u64>>>,
+}
+
+impl FakeRos2 {
+    fn feed(&self) -> mpsc::Sender<Received> {
+        for _ in 0..100 {
+            if let Some(f) = self.feeds.lock().unwrap().last() {
+                return f.clone();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no subscription");
+    }
+}
+
+impl Ros2 for FakeRos2 {
+    fn graph(&self) -> Result<Ros2Graph, LinkError> {
+        Ok(Ros2Graph {
+            nodes: vec![Ros2Node {
+                name: "talker".into(),
+                namespace: "/".into(),
+                publishers: vec![TopicRef {
+                    topic: "/chatter".into(),
+                    ty: "std_msgs/msg/String".into(),
+                }],
+                ..Ros2Node::default()
+            }],
+            topics: Vec::new(),
+        })
+    }
+
+    fn graph_changes(&self) -> watch::Receiver<u64> {
+        let mut g = self.graph.lock().unwrap();
+        g.get_or_insert_with(|| watch::channel(0).0).subscribe()
+    }
+
+    fn add_types(&self, definitions: &BTreeMap<String, String>) -> Result<(), LinkError> {
+        self.types.lock().unwrap().extend(definitions.clone());
+        Ok(())
+    }
+
+    fn subscribe(
+        &self,
+        topic: &str,
+        ty: Option<&str>,
+        _summary: Option<bool>,
+    ) -> Result<Subscription, LinkError> {
+        if topic != "/chatter" {
+            return Err(LinkError::new(
+                ErrorCode::NotFound,
+                format!("no publisher of {topic}"),
+            ));
+        }
+        let (tx, rx) = mpsc::channel(1000);
+        self.feeds.lock().unwrap().push(tx);
+        Ok(Subscription {
+            ty: ty.unwrap_or("std_msgs/msg/String").into(),
+            samples: rx,
+            guard: Box::new(()),
+        })
+    }
+
+    fn publish(&self, topic: &str, _ty: Option<&str>, value: &Json) -> Result<(), LinkError> {
+        self.published
+            .lock()
+            .unwrap()
+            .push((topic.into(), value.clone()));
+        Ok(())
+    }
+
+    fn call(
+        &self,
+        service: &str,
+        ty: Option<&str>,
+        request: &Json,
+        _timeout: Duration,
+    ) -> Result<Json, LinkError> {
+        self.called
+            .lock()
+            .unwrap()
+            .push((service.into(), ty.map(str::to_string), request.clone()));
+        if service.ends_with("/get_parameters") {
+            return Ok(json!({"values": [{"type": 3, "double_value": 5.0}]}));
+        }
+        if service.ends_with("/set_parameters") {
+            return Ok(json!({"results": [{"successful": true, "reason": ""}]}));
+        }
+        Ok(json!({"sum": request["a"].as_i64().unwrap_or(0) + request["b"].as_i64().unwrap_or(0)}))
+    }
+}
+
+struct Running {
+    port: u16,
+    ros2: Arc<FakeRos2>,
+    codes: Arc<Mutex<Vec<(String, String)>>>,
+    schema: Arc<jsonschema::Validator>,
+}
+
+fn schema() -> jsonschema::Validator {
+    let text =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/protocol.schema.json"))
+            .unwrap();
+    let mut s: Json = serde_json::from_str(&text).unwrap();
+    // Agent messages only.
+    s["$ref"] = json!("#/$defs/agentMessage");
+    jsonschema::validator_for(&s).unwrap()
+}
+
+async fn start(allow_write: bool, write_topics: &[&str]) -> Running {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ros2 = Arc::new(FakeRos2::default());
+    let codes = Arc::new(Mutex::new(Vec::new()));
+    let shown = codes.clone();
+    let agent = Agent {
+        settings: Settings {
+            port,
+            origins: architecttree_link::auth::DEFAULT_ORIGINS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            allow_write,
+            write_topics: write_topics.iter().map(|s| s.to_string()).collect(),
+        },
+        ros2: ros2.clone(),
+        pairing: Pairing::default(),
+        tokens: TokenStore::in_memory(),
+        show_code: Box::new(move |origin, code| {
+            shown.lock().unwrap().push((origin.into(), code.into()))
+        }),
+    };
+    tokio::spawn(serve(listener, Arc::new(agent)));
+    Running {
+        port,
+        ros2,
+        codes,
+        schema: Arc::new(schema()),
+    }
+}
+
+struct Client {
+    ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    schema: Arc<jsonschema::Validator>,
+}
+
+impl Client {
+    async fn send(&mut self, m: Json) {
+        self.ws.send(Message::text(m.to_string())).await.unwrap();
+    }
+
+    async fn recv(&mut self) -> Json {
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(5), self.ws.next())
+                .await
+                .expect("a message in time")
+                .expect("open")
+                .unwrap();
+            if let Message::Text(t) = m {
+                let v: Json = serde_json::from_str(&t).unwrap();
+                let errors: Vec<String> =
+                    self.schema.iter_errors(&v).map(|e| e.to_string()).collect();
+                assert!(errors.is_empty(), "{v} breaks the schema: {errors:?}");
+                return v;
+            }
+        }
+    }
+
+    async fn ask(&mut self, m: Json) -> Json {
+        self.send(m).await;
+        self.recv().await
+    }
+}
+
+async fn connect_raw(
+    port: u16,
+    origin: Option<&str>,
+    host: Option<&str>,
+) -> Result<Client, tungstenite::Error> {
+    let mut req = format!("ws://127.0.0.1:{port}/")
+        .into_client_request()
+        .unwrap();
+    if let Some(o) = origin {
+        req.headers_mut().insert("Origin", o.parse().unwrap());
+    }
+    if let Some(h) = host {
+        req.headers_mut().insert("Host", h.parse().unwrap());
+    }
+    let (ws, _) = tokio_tungstenite::connect_async(req).await?;
+    Ok(Client {
+        ws,
+        schema: Arc::new(schema()),
+    })
+}
+
+/// Connects and pairs; the client is ready for requests.
+async fn paired(r: &Running) -> (Client, String) {
+    let mut c = connect_raw(r.port, Some(ORIGIN), None).await.unwrap();
+    c.schema = r.schema.clone();
+    assert_eq!(
+        c.ask(json!({"op": "hello", "protocol": 1})).await,
+        json!({"op": "pair_required"})
+    );
+    let code = r.codes.lock().unwrap().last().unwrap().1.clone();
+    let m = c.ask(json!({"op": "pair", "code": code})).await;
+    assert_eq!(m["op"], "paired", "{m}");
+    let token = m["token"].as_str().unwrap().to_string();
+    let m = c
+        .ask(json!({"op": "hello", "protocol": 1, "token": token}))
+        .await;
+    assert_eq!(m["op"], "hello", "{m}");
+    (c, token)
+}
+
+fn status(e: tungstenite::Error) -> u16 {
+    match e {
+        tungstenite::Error::Http(r) => r.status().as_u16(),
+        e => panic!("not refused by HTTP: {e}"),
+    }
+}
+
+#[tokio::test]
+async fn refuses_other_origins_and_hosts() {
+    let r = start(false, &[]).await;
+    assert_eq!(
+        status(
+            connect_raw(r.port, Some("https://evil.example"), None)
+                .await
+                .err()
+                .unwrap()
+        ),
+        403
+    );
+    assert_eq!(
+        status(connect_raw(r.port, None, None).await.err().unwrap()),
+        403
+    );
+    // DNS rebinding: a page of evil.example resolved to 127.0.0.1.
+    let host = format!("evil.example:{}", r.port);
+    assert_eq!(
+        status(
+            connect_raw(r.port, Some(ORIGIN), Some(&host))
+                .await
+                .err()
+                .unwrap()
+        ),
+        403
+    );
+    assert!(
+        connect_raw(r.port, Some("https://staging.architecttree.com"), None)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn pairs_with_the_code_shown_and_then_knows_the_token() {
+    let r = start(false, &[]).await;
+    let mut c = connect_raw(r.port, Some(ORIGIN), None).await.unwrap();
+    // Nothing before pairing.
+    let m = c.ask(json!({"op": "graph"})).await;
+    assert_eq!(
+        (m["op"].as_str(), m["code"].as_str()),
+        (Some("error"), Some("unauthorized"))
+    );
+    assert_eq!(
+        c.ask(json!({"op": "hello", "protocol": 1, "token": "atl_made_up"}))
+            .await,
+        json!({"op": "pair_required"})
+    );
+    let (origin, code) = r.codes.lock().unwrap()[0].clone();
+    assert_eq!(origin, ORIGIN);
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let m = c.ask(json!({"op": "pair", "code": wrong})).await;
+    assert_eq!(m["code"], "pairing_failed");
+    let m = c.ask(json!({"op": "pair", "code": code})).await;
+    let token = m["token"].as_str().unwrap().to_string();
+    let m = c
+        .ask(json!({"op": "hello", "protocol": 1, "token": token}))
+        .await;
+    assert_eq!(m["agent"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(m["backends"], json!(["ros2"]));
+    assert_eq!(m["write"], false);
+
+    // The next connection needs no code; another origin does.
+    let mut again = connect_raw(r.port, Some(ORIGIN), None).await.unwrap();
+    assert_eq!(
+        again
+            .ask(json!({"op": "hello", "protocol": 1, "token": token}))
+            .await["op"],
+        "hello"
+    );
+    let mut other = connect_raw(r.port, Some("https://staging.architecttree.com"), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        other
+            .ask(json!({"op": "hello", "protocol": 1, "token": token}))
+            .await["op"],
+        "pair_required"
+    );
+}
+
+#[tokio::test]
+async fn refuses_other_protocol_versions_and_bad_messages() {
+    let r = start(false, &[]).await;
+    let mut c = connect_raw(r.port, Some(ORIGIN), None).await.unwrap();
+    let m = c.ask(json!({"op": "hello", "protocol": 2})).await;
+    assert_eq!(m["code"], "protocol_unsupported");
+    let (mut c, _) = paired(&r).await;
+    assert_eq!(c.ask(json!({"op": "fly"})).await["code"], "bad_request");
+    c.ws.send(Message::text("not json")).await.unwrap();
+    assert_eq!(c.recv().await["code"], "bad_request");
+    let m = c
+        .ask(json!({"op": "subscribe", "id": 1, "endpoint": {"kind": "rtm.dataport", "name": "x"}}))
+        .await;
+    assert_eq!(
+        (m["code"].as_str(), m["id"].as_u64()),
+        (Some("unsupported_endpoint"), Some(1))
+    );
+}
+
+#[tokio::test]
+async fn gives_the_graph_and_takes_types() {
+    let r = start(false, &[]).await;
+    let (mut c, _) = paired(&r).await;
+    let m = c.ask(json!({"op": "graph"})).await;
+    assert_eq!(
+        m["ros2"]["nodes"][0]["publishers"][0],
+        json!({"topic": "/chatter", "type": "std_msgs/msg/String"})
+    );
+    // A change of the graph sends it again.
+    r.ros2
+        .graph
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .send_modify(|n| *n += 1);
+    assert_eq!(c.recv().await["op"], "graph");
+
+    c.send(json!({"op": "types", "definitions": {"my_msgs/msg/Pose": "float64 x\n"}}))
+        .await;
+    // Types have no answer; the next answer comes in order.
+    assert_eq!(c.ask(json!({"op": "graph"})).await["op"], "graph");
+    assert_eq!(
+        r.ros2.types.lock().unwrap()["my_msgs/msg/Pose"],
+        "float64 x\n"
+    );
+}
+
+#[tokio::test]
+async fn is_read_only_by_default() {
+    let r = start(false, &[]).await;
+    let (mut c, _) = paired(&r).await;
+    let topic =
+        json!({"kind": "ros2.topic", "name": "/cmd_vel", "type": "geometry_msgs/msg/Twist"});
+    let m = c
+        .ask(json!({"op": "publish", "id": 3, "endpoint": topic, "value": {}}))
+        .await;
+    assert_eq!(
+        (m["code"].as_str(), m["id"].as_u64()),
+        (Some("write_not_allowed"), Some(3))
+    );
+    let service = json!({"kind": "ros2.service", "name": "/add", "type": "example_interfaces/srv/AddTwoInts"});
+    let m = c
+        .ask(json!({"op": "call", "id": 4, "endpoint": service, "request": {"a": 1, "b": 2}}))
+        .await;
+    assert_eq!(m["code"], "write_not_allowed");
+    let m = c
+        .ask(json!({"op": "param", "id": 5, "node": "/planner", "set": {"rate": 1.0}}))
+        .await;
+    assert_eq!(m["code"], "write_not_allowed");
+    // Reading parameters is not writing.
+    let m = c
+        .ask(json!({"op": "param", "id": 6, "node": "/planner", "get": ["rate"]}))
+        .await;
+    assert_eq!(m, json!({"op": "params", "id": 6, "values": {"rate": 5.0}}));
+    assert!(r.ros2.published.lock().unwrap().is_empty());
+    let called = r.ros2.called.lock().unwrap();
+    assert_eq!(called.len(), 1);
+    assert_eq!(called[0].0, "/planner/get_parameters");
+    assert_eq!(
+        called[0].1.as_deref(),
+        Some("rcl_interfaces/srv/GetParameters")
+    );
+}
+
+#[tokio::test]
+async fn writes_with_allow_write() {
+    let r = start(true, &[]).await;
+    let (mut c, _) = paired(&r).await;
+    let m = c
+        .ask(json!({"op": "hello", "protocol": 1, "token": "ignored after pairing"}))
+        .await;
+    assert_eq!(m["code"], "bad_request", "hello once only");
+    let topic =
+        json!({"kind": "ros2.topic", "name": "/cmd_vel", "type": "geometry_msgs/msg/Twist"});
+    let m = c
+        .ask(json!({"op": "publish", "id": 3, "endpoint": topic, "value": {"linear": {"x": 0.2}}}))
+        .await;
+    assert_eq!(m, json!({"op": "published", "id": 3}));
+    assert_eq!(
+        r.ros2.published.lock().unwrap()[0],
+        ("/cmd_vel".to_string(), json!({"linear": {"x": 0.2}}))
+    );
+    let service = json!({"kind": "ros2.service", "name": "/add", "type": "example_interfaces/srv/AddTwoInts"});
+    let m = c
+        .ask(json!({"op": "call", "id": 4, "endpoint": service, "request": {"a": 1, "b": 2}}))
+        .await;
+    assert_eq!(m, json!({"op": "reply", "id": 4, "response": {"sum": 3}}));
+    let m = c
+        .ask(json!({"op": "param", "id": 5, "node": "/planner", "set": {"rate": 1.0}}))
+        .await;
+    assert_eq!(
+        m,
+        json!({"op": "params", "id": 5, "results": {"rate": null}})
+    );
+}
+
+#[tokio::test]
+async fn writes_listed_topics_only_without_allow_write() {
+    let r = start(false, &["/cmd_vel"]).await;
+    let mut c = connect_raw(r.port, Some(ORIGIN), None).await.unwrap();
+    c.ask(json!({"op": "hello", "protocol": 1})).await;
+    let code = r.codes.lock().unwrap()[0].1.clone();
+    let token = c.ask(json!({"op": "pair", "code": code})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let m = c
+        .ask(json!({"op": "hello", "protocol": 1, "token": token}))
+        .await;
+    assert_eq!(
+        (m["write"].as_bool(), &m["writeTopics"]),
+        (Some(true), &json!(["/cmd_vel"]))
+    );
+    let ok = json!({"kind": "ros2.topic", "name": "/cmd_vel"});
+    c.send(json!({"op": "publish", "endpoint": ok, "value": {}}))
+        .await;
+    let other = json!({"kind": "ros2.topic", "name": "/arm"});
+    assert_eq!(
+        c.ask(json!({"op": "publish", "id": 9, "endpoint": other, "value": {}}))
+            .await["code"],
+        "write_not_allowed"
+    );
+    assert_eq!(r.ros2.published.lock().unwrap().len(), 1);
+}
+
+fn received(i: i64) -> Received {
+    Received {
+        at: SystemTime::now(),
+        value: Some(json!({"data": format!("hello {i}")})),
+        size: 12,
+    }
+}
+
+#[tokio::test]
+async fn thins_samples_to_the_max_rate_keeping_the_latest() {
+    let r = start(false, &[]).await;
+    let (mut c, _) = paired(&r).await;
+    let m = c
+        .ask(json!({"op": "subscribe", "id": 7, "endpoint": {"kind": "ros2.topic", "name": "/chatter"}, "maxRate": 4}))
+        .await;
+    assert_eq!(
+        m,
+        json!({"op": "subscribed", "id": 7, "type": "std_msgs/msg/String"})
+    );
+    let feed = r.ros2.feed();
+    // 100 messages in about a second.
+    for i in 0..100 {
+        feed.send(received(i)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut got = Vec::new();
+    loop {
+        let m = tokio::time::timeout(Duration::from_millis(600), c.recv()).await;
+        let Ok(m) = m else { break };
+        got.push(m);
+    }
+    assert!(
+        (3..=8).contains(&got.len()),
+        "{} samples at 4 Hz over ~1 s",
+        got.len()
+    );
+    let last = got.last().unwrap();
+    assert_eq!(last["sub"], 7);
+    assert_eq!(last["value"]["data"], "hello 99", "the latest is not lost");
+    assert!(last["rate"].as_f64().unwrap() > 20.0, "{last}");
+    assert!(last["t"].as_f64().unwrap() > 1.7e9);
+
+    // Unsubscribed: no more samples.
+    c.send(json!({"op": "unsubscribe", "id": 7})).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let _ = feed.send(received(100)).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(400), c.recv())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sends_every_sample_with_max_rate_zero_and_summaries() {
+    let r = start(false, &[]).await;
+    let (mut c, _) = paired(&r).await;
+    c.ask(json!({"op": "subscribe", "id": 1, "endpoint": {"kind": "ros2.topic", "name": "/chatter"}, "maxRate": 0}))
+        .await;
+    let feed = r.ros2.feed();
+    for i in 0..20 {
+        feed.send(received(i)).await.unwrap();
+    }
+    for i in 0..20 {
+        assert_eq!(c.recv().await["value"]["data"], format!("hello {i}"));
+    }
+    // A summary has the size, not the value.
+    feed.send(Received {
+        at: SystemTime::now(),
+        value: None,
+        size: 921_600,
+    })
+    .await
+    .unwrap();
+    let m = c.recv().await;
+    assert_eq!(m["summary"], json!({"size": 921_600}));
+    assert!(m.get("value").is_none());
+
+    let m = c
+        .ask(json!({"op": "subscribe", "id": 2, "endpoint": {"kind": "ros2.topic", "name": "/nothing"}}))
+        .await;
+    assert_eq!(
+        (m["code"].as_str(), m["id"].as_u64()),
+        (Some("not_found"), Some(2))
+    );
+    let m = c
+        .ask(json!({"op": "subscribe", "id": 1, "endpoint": {"kind": "ros2.topic", "name": "/chatter"}}))
+        .await;
+    assert_eq!(m["code"], "bad_request", "the id is in use");
+}

@@ -1,0 +1,162 @@
+//! `architecttree-link`: the agent the ArchitectTree editor connects to.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use architecttree_link::auth::{DEFAULT_ORIGINS, Pairing, TokenStore};
+use architecttree_link::config::{self, DEFAULT_PORT, FileConfig};
+use architecttree_link::ros2::DdsRos2;
+use architecttree_link::server::{Agent, Settings, router};
+use clap::{Parser, Subcommand};
+
+/// Connects the ArchitectTree editor in your browser to the ROS 2 system
+/// running on this machine. Listens on 127.0.0.1 only; the browser pairs
+/// with a code shown here. Read-only unless started with --allow-write.
+#[derive(Debug, Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    /// The port on 127.0.0.1 [default: 7447].
+    #[arg(long)]
+    port: Option<u16>,
+    /// The ROS 2 domain [default: ROS_DOMAIN_ID, else 0].
+    #[arg(long)]
+    domain: Option<u32>,
+    /// Let the browser publish, call services and set parameters.
+    #[arg(long)]
+    allow_write: bool,
+    /// A topic, service or node the browser may write to without
+    /// --allow-write (repeatable).
+    #[arg(long = "write-topic", value_name = "NAME")]
+    write_topics: Vec<String>,
+    /// Another origin that may connect, such as https://example.com
+    /// (repeatable).
+    #[arg(long = "origin", value_name = "ORIGIN")]
+    origins: Vec<String>,
+    /// A folder of .msg and .srv files, besides AMENT_PREFIX_PATH
+    /// (repeatable).
+    #[arg(long = "msg-dir", value_name = "DIR")]
+    msg_dirs: Vec<PathBuf>,
+    /// The settings file [default: ~/.config/architecttree-link/config.toml].
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Lists the browsers paired (by origin), or revokes their tokens.
+    Tokens {
+        #[command(subcommand)]
+        action: Option<TokensAction>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TokensAction {
+    /// Lists the tokens.
+    List,
+    /// Revokes a token by its id, or `all`.
+    Revoke { id: String },
+}
+
+fn tokens_path() -> anyhow::Result<PathBuf> {
+    Ok(config::config_dir()
+        .context("no home folder to keep the tokens in")?
+        .join("tokens.json"))
+}
+
+fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    if let Some(Command::Tokens { action }) = &cli.command {
+        let store = TokenStore::open(tokens_path()?)?;
+        match action {
+            None | Some(TokensAction::List) => {
+                let tokens = store.list();
+                if tokens.is_empty() {
+                    println!("No browser is paired.");
+                }
+                for t in tokens {
+                    println!(
+                        "{}  {}  paired at {} (Unix time)",
+                        t.id, t.origin, t.created
+                    );
+                }
+            }
+            Some(TokensAction::Revoke { id }) => {
+                let n = store.revoke(id)?;
+                println!("Revoked {n} token(s).");
+            }
+        }
+        return Ok(());
+    }
+
+    let file = match &cli.config {
+        Some(p) => config::load(p)?,
+        None => match config::config_dir() {
+            Some(d) => config::load(&d.join("config.toml"))?,
+            None => FileConfig::default(),
+        },
+    };
+    let port = cli.port.or(file.port).unwrap_or(DEFAULT_PORT);
+    let domain = match cli.domain.or(file.domain) {
+        Some(d) => d,
+        None => match std::env::var("ROS_DOMAIN_ID") {
+            Ok(v) if !v.is_empty() => v.parse().context("ROS_DOMAIN_ID")?,
+            _ => 0,
+        },
+    };
+    let mut origins: Vec<String> = DEFAULT_ORIGINS.iter().map(|s| s.to_string()).collect();
+    origins.extend(file.origins.iter().chain(&cli.origins).cloned());
+    let mut write_topics = file.write_topics.clone();
+    write_topics.extend(cli.write_topics.iter().cloned());
+    let allow_write = cli.allow_write || file.allow_write;
+    let mut msg_dirs = cli.msg_dirs.clone();
+    msg_dirs.extend(file.msg_dirs.iter().cloned());
+
+    let ros2 = DdsRos2::new(domain, &msg_dirs).context("joining ROS 2 (DDS)")?;
+    let agent = Arc::new(Agent {
+        settings: Settings {
+            port,
+            origins,
+            allow_write,
+            write_topics: write_topics.clone(),
+        },
+        ros2: Arc::new(ros2),
+        pairing: Pairing::default(),
+        tokens: TokenStore::open(tokens_path()?)?,
+        show_code: Box::new(|origin, code| {
+            eprintln!(
+                "\nPairing code for {origin}: {code}  (enter it in the browser; valid for 5 minutes)\n"
+            );
+        }),
+    });
+
+    let runtime = tokio::runtime::Runtime::new()?;
+    runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .with_context(|| {
+                format!("listening on 127.0.0.1:{port} (is another agent running?)")
+            })?;
+        let access = if allow_write {
+            "may write".to_string()
+        } else if write_topics.is_empty() {
+            "read-only".to_string()
+        } else {
+            format!("may write to {} only", write_topics.join(", "))
+        };
+        eprintln!(
+            "architecttree-link {} on ws://127.0.0.1:{port} (ROS 2 domain {domain}, {access}).",
+            env!("CARGO_PKG_VERSION")
+        );
+        eprintln!("Connect from the editor of ArchitectTree. Ctrl-C to stop.");
+        axum::serve(listener, router(agent))
+            .with_graceful_shutdown(async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
+        Ok(())
+    })
+}

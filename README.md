@@ -21,6 +21,8 @@ sandbox.
 - `wit/generator.wit`: the world a WASM generator exports
   (`architecttree:generator/generator`: `describe` and `generate`).
 - `generation-model.schema.json`: the JSON every generator reads.
+- `link`: **`architecttree-link`**, the agent that connects the editor in
+  your browser to the ROS 2 system on your machine ([link/README.md](link/README.md)).
 
 ## Install the CLI
 

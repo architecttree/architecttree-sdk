@@ -1,0 +1,72 @@
+//! `~/.config/architecttree-link/config.toml`: the same settings as the
+//! command line, which wins over it.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
+use serde::Deserialize;
+
+/// The default port.
+pub const DEFAULT_PORT: u16 = 7447;
+
+/// The settings of the file.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct FileConfig {
+    /// The port on 127.0.0.1.
+    pub port: Option<u16>,
+    /// The ROS 2 domain (else `ROS_DOMAIN_ID`, else 0).
+    pub domain: Option<u32>,
+    /// Origins accepted besides the defaults.
+    pub origins: Vec<String>,
+    /// Whether the browser may publish, call services and set parameters.
+    pub allow_write: bool,
+    /// Topics and services the browser may write to even without
+    /// `allow-write`.
+    pub write_topics: Vec<String>,
+    /// Folders with `.msg` and `.srv` files besides `AMENT_PREFIX_PATH`.
+    pub msg_dirs: Vec<PathBuf>,
+}
+
+/// The agent's folder: `$XDG_CONFIG_HOME/architecttree-link`,
+/// `~/.config/architecttree-link`, or `%APPDATA%\architecttree-link`.
+pub fn config_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var_os("APPDATA").map(PathBuf::from)
+            } else {
+                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))
+            }
+        })?;
+    Some(base.join("architecttree-link"))
+}
+
+/// The settings of the file `path`; the defaults when it does not exist.
+pub fn load(path: &Path) -> anyhow::Result<FileConfig> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).with_context(|| format!("{}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(FileConfig::default()),
+        Err(e) => Err(e).with_context(|| format!("{}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_settings() {
+        let c: FileConfig = toml::from_str(
+            "port = 9000\nallow-write = true\nwrite-topics = [\"/cmd_vel\"]\nmsg-dirs = [\"/opt/msgs\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.port, Some(9000));
+        assert!(c.allow_write);
+        assert_eq!(c.write_topics, ["/cmd_vel"]);
+        assert_eq!(c.msg_dirs, [PathBuf::from("/opt/msgs")]);
+        assert!(toml::from_str::<FileConfig>("unknown = 1").is_err());
+    }
+}

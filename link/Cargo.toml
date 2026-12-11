@@ -1,0 +1,28 @@
+[package]
+name = "architecttree-link"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Connect the ArchitectTree editor in your browser to the ROS 2 system running on your machine"
+rust-version = "1.89"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+base64 = "0.22"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+rand = "0.9"
+rustorb-dds = "0.5.0"
+rustorb-dds-ros2 = "0.5.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }
+tempfile = "3"
+tokio-tungstenite = "0.27"

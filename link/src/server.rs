@@ -1,0 +1,626 @@
+//! The WebSocket on 127.0.0.1: checks who connects, then answers the
+//! browser's messages one connection at a time.
+
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use axum::Router;
+use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use futures_util::{SinkExt as _, StreamExt as _};
+use serde_json::Value as Json;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use crate::auth::{Pairing, TokenStore, host_allowed, origin_allowed};
+use crate::backend::{LinkError, Received, Ros2, Subscription};
+use crate::params;
+use crate::protocol::{
+    AgentMessage, ClientMessage, Endpoint, ErrorCode, PROTOCOL, ROS2_SERVICE, ROS2_TOPIC, Summary,
+};
+
+/// Samples per second when the browser does not say.
+pub const DEFAULT_MAX_RATE: f64 = 10.0;
+/// Seconds to wait for a service when the browser does not say.
+pub const DEFAULT_TIMEOUT: f64 = 5.0;
+/// The longest wait for a service.
+pub const MAX_TIMEOUT: f64 = 60.0;
+/// How long the graph is let settle before it is sent again.
+const GRAPH_SETTLE: Duration = Duration::from_millis(300);
+
+/// Shows a new pairing code (origin, code).
+pub type ShowCode = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+/// How the agent was started.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// The port it listens on (127.0.0.1).
+    pub port: u16,
+    /// The origins that may connect.
+    pub origins: Vec<String>,
+    /// Whether everything may be written.
+    pub allow_write: bool,
+    /// Topics and services that may be written anyway.
+    pub write_topics: Vec<String>,
+}
+
+/// The agent: its settings, its middleware and who is paired.
+pub struct Agent {
+    /// The settings.
+    pub settings: Settings,
+    /// ROS 2.
+    pub ros2: Arc<dyn Ros2>,
+    /// The pairing code in force.
+    pub pairing: Pairing,
+    /// The tokens given.
+    pub tokens: TokenStore,
+    /// Shows a new pairing code (origin, code) in the terminal.
+    pub show_code: ShowCode,
+}
+
+impl std::fmt::Debug for Agent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Agent")
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Settings {
+    /// Whether the browser may publish to or call `name` (a topic, a
+    /// service or, for parameters, a node).
+    pub fn may_write(&self, name: &str) -> bool {
+        self.allow_write || self.write_topics.iter().any(|t| t == name)
+    }
+}
+
+/// The agent's HTTP routes: the WebSocket at `/`.
+pub fn router(agent: Arc<Agent>) -> Router {
+    Router::new().route("/", get(connect)).with_state(agent)
+}
+
+async fn connect(
+    State(agent): State<Arc<Agent>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let text = |h| {
+        headers
+            .get(h)
+            .and_then(|v: &header::HeaderValue| v.to_str().ok())
+            .unwrap_or("")
+    };
+    let origin = text(header::ORIGIN).to_string();
+    if !host_allowed(text(header::HOST), agent.settings.port) {
+        return (StatusCode::FORBIDDEN, "architecttree-link: not this host\n").into_response();
+    }
+    if !origin_allowed(&agent.settings.origins, &origin) {
+        return (
+            StatusCode::FORBIDDEN,
+            "architecttree-link: this origin may not connect (add it with --origin)\n",
+        )
+            .into_response();
+    }
+    let origin = origin.strip_suffix('/').unwrap_or(&origin).to_string();
+    upgrade.on_upgrade(move |socket| run(agent, origin, socket))
+}
+
+/// One connection.
+struct Session {
+    agent: Arc<Agent>,
+    origin: String,
+    out: mpsc::Sender<AgentMessage>,
+    authorized: bool,
+    subscriptions: HashMap<u64, JoinHandle<()>>,
+    graph_watch: Option<JoinHandle<()>>,
+}
+
+async fn run(agent: Arc<Agent>, origin: String, socket: WebSocket) {
+    let (mut sink, mut stream) = socket.split();
+    let (out, mut queue) = mpsc::channel::<AgentMessage>(256);
+    let writer = tokio::spawn(async move {
+        while let Some(m) = queue.recv().await {
+            let text = serde_json::to_string(&m).expect("serializable");
+            if sink.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut s = Session {
+        agent,
+        origin,
+        out,
+        authorized: false,
+        subscriptions: HashMap::new(),
+        graph_watch: None,
+    };
+    while let Some(Ok(m)) = stream.next().await {
+        match m {
+            Message::Text(t) => s.handle(t.as_str()).await,
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    for (_, task) in s.subscriptions.drain() {
+        task.abort();
+    }
+    if let Some(t) = s.graph_watch.take() {
+        t.abort();
+    }
+    drop(s);
+    let _ = writer.await;
+}
+
+/// Runs `f` on the blocking pool: the middleware's calls may wait.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, LinkError> + Send + 'static,
+) -> Result<T, LinkError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| Err(LinkError::new(ErrorCode::Backend, e.to_string())))
+}
+
+impl Session {
+    async fn send(&self, m: AgentMessage) {
+        let _ = self.out.send(m).await;
+    }
+
+    async fn fail(&self, id: Option<u64>, e: LinkError) {
+        self.send(AgentMessage::error(id, e.code, e.message)).await;
+    }
+
+    async fn handle(&mut self, text: &str) {
+        let raw: Json = match serde_json::from_str(text) {
+            Ok(v) => v,
+            Err(e) => {
+                return self
+                    .send(AgentMessage::error(
+                        None,
+                        ErrorCode::BadRequest,
+                        format!("not JSON: {e}"),
+                    ))
+                    .await;
+            }
+        };
+        let id = raw.get("id").and_then(Json::as_u64);
+        let m: ClientMessage = match serde_json::from_value(raw) {
+            Ok(m) => m,
+            Err(e) => {
+                return self
+                    .send(AgentMessage::error(
+                        id,
+                        ErrorCode::BadRequest,
+                        e.to_string(),
+                    ))
+                    .await;
+            }
+        };
+        match m {
+            ClientMessage::Hello { protocol, token } => self.hello(protocol, token).await,
+            ClientMessage::Pair { code } => self.pair(&code).await,
+            _ if !self.authorized => {
+                self.send(AgentMessage::error(
+                    id,
+                    ErrorCode::Unauthorized,
+                    "send hello with a token first (pair to get one)",
+                ))
+                .await
+            }
+            ClientMessage::Graph {} => self.graph().await,
+            ClientMessage::Types { definitions } => {
+                if let Err(e) = self.agent.ros2.add_types(&definitions) {
+                    self.fail(None, e).await;
+                }
+            }
+            ClientMessage::Subscribe {
+                id,
+                endpoint,
+                max_rate,
+                summary,
+            } => self.subscribe(id, endpoint, max_rate, summary).await,
+            ClientMessage::Unsubscribe { id } => {
+                if let Some(t) = self.subscriptions.remove(&id) {
+                    t.abort();
+                }
+            }
+            ClientMessage::Publish {
+                id,
+                endpoint,
+                value,
+            } => self.publish(id, endpoint, value).await,
+            ClientMessage::Call {
+                id,
+                endpoint,
+                request,
+                timeout,
+            } => self.call(id, endpoint, request, timeout).await,
+            ClientMessage::Param { id, node, get, set } => self.param(id, node, get, set).await,
+        }
+    }
+
+    async fn hello(&mut self, protocol: u32, token: Option<String>) {
+        if self.authorized {
+            return self
+                .send(AgentMessage::error(
+                    None,
+                    ErrorCode::BadRequest,
+                    "hello was sent already",
+                ))
+                .await;
+        }
+        if protocol != PROTOCOL {
+            return self
+                .send(AgentMessage::error(
+                    None,
+                    ErrorCode::ProtocolUnsupported,
+                    format!("this agent speaks architecttree-link/{PROTOCOL}; update the agent or the page"),
+                ))
+                .await;
+        }
+        if token.is_some_and(|t| self.agent.tokens.verify(&t, &self.origin)) {
+            self.authorized = true;
+            let s = &self.agent.settings;
+            return self
+                .send(AgentMessage::Hello {
+                    agent: env!("CARGO_PKG_VERSION").to_string(),
+                    protocol: PROTOCOL,
+                    backends: vec!["ros2".to_string()],
+                    write: s.allow_write || !s.write_topics.is_empty(),
+                    write_topics: if s.allow_write {
+                        Vec::new()
+                    } else {
+                        s.write_topics.clone()
+                    },
+                })
+                .await;
+        }
+        let (code, new) = self.agent.pairing.code(&self.origin, Instant::now());
+        if new {
+            (self.agent.show_code)(&self.origin, &code);
+        }
+        self.send(AgentMessage::PairRequired {}).await;
+    }
+
+    async fn pair(&mut self, code: &str) {
+        if self.authorized {
+            return self
+                .send(AgentMessage::error(
+                    None,
+                    ErrorCode::BadRequest,
+                    "paired already",
+                ))
+                .await;
+        }
+        if !self.agent.pairing.check(&self.origin, code, Instant::now()) {
+            return self
+                .send(AgentMessage::error(
+                    None,
+                    ErrorCode::PairingFailed,
+                    "wrong or expired code: send hello again for a new one",
+                ))
+                .await;
+        }
+        match self.agent.tokens.issue(&self.origin, SystemTime::now()) {
+            Ok(token) => self.send(AgentMessage::Paired { token }).await,
+            Err(e) => {
+                self.send(AgentMessage::error(None, ErrorCode::Backend, e.to_string()))
+                    .await
+            }
+        }
+    }
+
+    async fn graph(&mut self) {
+        let ros2 = self.agent.ros2.clone();
+        match blocking(move || ros2.graph()).await {
+            Ok(ros2) => self.send(AgentMessage::Graph { ros2 }).await,
+            Err(e) => return self.fail(None, e).await,
+        }
+        if self.graph_watch.is_none() {
+            let ros2 = self.agent.ros2.clone();
+            let out = self.out.clone();
+            let mut changes = ros2.graph_changes();
+            changes.borrow_and_update();
+            self.graph_watch = Some(tokio::spawn(async move {
+                while changes.changed().await.is_ok() {
+                    tokio::time::sleep(GRAPH_SETTLE).await;
+                    changes.borrow_and_update();
+                    let r = ros2.clone();
+                    let m = match blocking(move || r.graph()).await {
+                        Ok(ros2) => AgentMessage::Graph { ros2 },
+                        Err(e) => AgentMessage::error(None, e.code, e.message),
+                    };
+                    if out.send(m).await.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    fn check_kind(id: Option<u64>, endpoint: &Endpoint, kind: &str) -> Result<(), AgentMessage> {
+        if endpoint.kind == kind {
+            Ok(())
+        } else {
+            Err(AgentMessage::error(
+                id,
+                ErrorCode::UnsupportedEndpoint,
+                format!("{} here: this needs a {kind}", endpoint.kind),
+            ))
+        }
+    }
+
+    fn check_write(&self, id: Option<u64>, name: &str) -> Result<(), AgentMessage> {
+        if self.agent.settings.may_write(name) {
+            Ok(())
+        } else {
+            Err(AgentMessage::error(
+                id,
+                ErrorCode::WriteNotAllowed,
+                format!(
+                    "the agent is read-only for {name}: start it with --allow-write or --write-topic {name}"
+                ),
+            ))
+        }
+    }
+
+    async fn subscribe(
+        &mut self,
+        id: u64,
+        endpoint: Endpoint,
+        max_rate: Option<f64>,
+        summary: Option<bool>,
+    ) {
+        if let Err(m) = Self::check_kind(Some(id), &endpoint, ROS2_TOPIC) {
+            return self.send(m).await;
+        }
+        if self
+            .subscriptions
+            .get(&id)
+            .is_some_and(|t| !t.is_finished())
+        {
+            return self
+                .send(AgentMessage::error(
+                    Some(id),
+                    ErrorCode::BadRequest,
+                    format!("subscription {id} exists"),
+                ))
+                .await;
+        }
+        let max_rate = max_rate.unwrap_or(DEFAULT_MAX_RATE);
+        if !max_rate.is_finite() || max_rate < 0.0 {
+            return self
+                .send(AgentMessage::error(
+                    Some(id),
+                    ErrorCode::BadRequest,
+                    "maxRate is 0 or more",
+                ))
+                .await;
+        }
+        let ros2 = self.agent.ros2.clone();
+        let sub =
+            match blocking(move || ros2.subscribe(&endpoint.name, endpoint.ty.as_deref(), summary))
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => return self.fail(Some(id), e).await,
+            };
+        self.send(AgentMessage::Subscribed {
+            id,
+            ty: sub.ty.clone(),
+        })
+        .await;
+        self.subscriptions.insert(
+            id,
+            tokio::spawn(forward(id, sub, max_rate, self.out.clone())),
+        );
+    }
+
+    async fn publish(&mut self, id: Option<u64>, endpoint: Endpoint, value: Json) {
+        if let Err(m) = Self::check_kind(id, &endpoint, ROS2_TOPIC)
+            .and_then(|_| self.check_write(id, &endpoint.name))
+        {
+            return self.send(m).await;
+        }
+        let ros2 = self.agent.ros2.clone();
+        match blocking(move || ros2.publish(&endpoint.name, endpoint.ty.as_deref(), &value)).await {
+            Ok(()) => {
+                if let Some(id) = id {
+                    self.send(AgentMessage::Published { id }).await;
+                }
+            }
+            Err(e) => self.fail(id, e).await,
+        }
+    }
+
+    async fn call(&mut self, id: u64, endpoint: Endpoint, request: Json, timeout: Option<f64>) {
+        if let Err(m) = Self::check_kind(Some(id), &endpoint, ROS2_SERVICE)
+            .and_then(|_| self.check_write(Some(id), &endpoint.name))
+        {
+            return self.send(m).await;
+        }
+        let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
+        if timeout.is_nan() || timeout <= 0.0 {
+            return self
+                .send(AgentMessage::error(
+                    Some(id),
+                    ErrorCode::BadRequest,
+                    "timeout is more than 0",
+                ))
+                .await;
+        }
+        let timeout = Duration::from_secs_f64(timeout.min(MAX_TIMEOUT));
+        let request = if request.is_null() {
+            Json::Object(Default::default())
+        } else {
+            request
+        };
+        let ros2 = self.agent.ros2.clone();
+        let out = self.out.clone();
+        // Replies may take long: the connection goes on meanwhile.
+        tokio::spawn(async move {
+            let m = match blocking(move || {
+                ros2.call(&endpoint.name, endpoint.ty.as_deref(), &request, timeout)
+            })
+            .await
+            {
+                Ok(response) => AgentMessage::Reply { id, response },
+                Err(e) => AgentMessage::error(Some(id), e.code, e.message),
+            };
+            let _ = out.send(m).await;
+        });
+    }
+
+    async fn param(
+        &mut self,
+        id: u64,
+        node: String,
+        get: Option<Vec<String>>,
+        set: Option<std::collections::BTreeMap<String, Json>>,
+    ) {
+        let (service, ty, request, names) = match (get, set) {
+            (Some(names), None) => (
+                format!("{node}/get_parameters"),
+                params::GET_TYPE,
+                params::get_request(&names),
+                names,
+            ),
+            (None, Some(values)) => {
+                if let Err(m) = self.check_write(Some(id), &node) {
+                    return self.send(m).await;
+                }
+                let request = match params::set_request(&values) {
+                    Ok(r) => r,
+                    Err(e) => return self.fail(Some(id), e).await,
+                };
+                (
+                    format!("{node}/set_parameters"),
+                    params::SET_TYPE,
+                    request,
+                    values.into_keys().collect(),
+                )
+            }
+            _ => {
+                return self
+                    .send(AgentMessage::error(
+                        Some(id),
+                        ErrorCode::BadRequest,
+                        "give either get or set",
+                    ))
+                    .await;
+            }
+        };
+        let getting = ty == params::GET_TYPE;
+        let ros2 = self.agent.ros2.clone();
+        let out = self.out.clone();
+        tokio::spawn(async move {
+            let timeout = Duration::from_secs_f64(DEFAULT_TIMEOUT);
+            let r = blocking(move || ros2.call(&service, Some(ty), &request, timeout)).await;
+            let m = match r {
+                Ok(response) if getting => match params::get_response(&names, &response) {
+                    Ok(values) => AgentMessage::Params {
+                        id,
+                        values: Some(values),
+                        results: None,
+                    },
+                    Err(e) => AgentMessage::error(Some(id), e.code, e.message),
+                },
+                Ok(response) => match params::set_response(&names, &response) {
+                    Ok(results) => AgentMessage::Params {
+                        id,
+                        values: None,
+                        results: Some(results),
+                    },
+                    Err(e) => AgentMessage::error(Some(id), e.code, e.message),
+                },
+                Err(e) => AgentMessage::error(Some(id), e.code, e.message),
+            };
+            let _ = out.send(m).await;
+        });
+    }
+}
+
+/// Counts samples over the last second.
+#[derive(Debug, Default)]
+struct RateMeter {
+    times: VecDeque<Instant>,
+}
+
+impl RateMeter {
+    const WINDOW: Duration = Duration::from_secs(1);
+
+    fn record(&mut self, now: Instant) {
+        self.times.push_back(now);
+        self.forget(now);
+    }
+
+    fn forget(&mut self, now: Instant) {
+        while self
+            .times
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > Self::WINDOW)
+        {
+            self.times.pop_front();
+        }
+    }
+
+    fn rate(&mut self, now: Instant) -> f64 {
+        self.forget(now);
+        self.times.len() as f64 / Self::WINDOW.as_secs_f64()
+    }
+}
+
+fn sample(sub: u64, r: Received, rate: f64) -> AgentMessage {
+    let t =
+        r.at.duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+    let summary = r.value.is_none().then_some(Summary { size: r.size });
+    AgentMessage::Sample {
+        sub,
+        t,
+        value: r.value,
+        rate,
+        summary,
+    }
+}
+
+/// Sends the samples of `sub`, at most `max_rate` a second (0: all),
+/// always the latest: one that comes while waiting replaces the one
+/// waiting.
+async fn forward(id: u64, mut sub: Subscription, max_rate: f64, out: mpsc::Sender<AgentMessage>) {
+    let interval = (max_rate > 0.0).then(|| Duration::from_secs_f64(1.0 / max_rate));
+    let mut meter = RateMeter::default();
+    let mut waiting: Option<Received> = None;
+    let mut next = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            r = sub.samples.recv() => {
+                let Some(r) = r else { break };
+                meter.record(Instant::now());
+                if interval.is_some() {
+                    waiting = Some(r);
+                } else if out.send(sample(id, r, meter.rate(Instant::now()))).await.is_err() {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep_until(next), if waiting.is_some() => {
+                let r = waiting.take().expect("waiting");
+                if out.send(sample(id, r, meter.rate(Instant::now()))).await.is_err() {
+                    break;
+                }
+                next = tokio::time::Instant::now() + interval.expect("thinned");
+            }
+        }
+    }
+}
+
+/// Serves `agent` on `listener` until the process ends.
+pub async fn serve(listener: TcpListener, agent: Arc<Agent>) -> std::io::Result<()> {
+    axum::serve(listener, router(agent)).await
+}

@@ -1,0 +1,104 @@
+//! What the agent needs of a middleware, so that the WebSocket side can be
+//! tested without one ([`crate::ros2`] is the real ROS 2).
+
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+use serde_json::Value as Json;
+use tokio::sync::{mpsc, watch};
+
+use crate::protocol::{ErrorCode, Ros2Graph};
+
+/// Types whose samples are summaries unless the browser asks otherwise.
+pub const LARGE_TYPES: &[&str] = &[
+    "sensor_msgs/msg/Image",
+    "sensor_msgs/msg/CompressedImage",
+    "sensor_msgs/msg/PointCloud2",
+    "sensor_msgs/msg/PointCloud",
+    "nav_msgs/msg/OccupancyGrid",
+];
+
+/// A failure, with the code the browser gets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkError {
+    /// The code.
+    pub code: ErrorCode,
+    /// For people.
+    pub message: String,
+}
+
+impl LinkError {
+    /// A failure of `code`.
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> LinkError {
+        LinkError {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for LinkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for LinkError {}
+
+/// A message received on a subscription.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Received {
+    /// When it was received.
+    pub at: SystemTime,
+    /// The message as JSON; `None` when only its size was asked for.
+    pub value: Option<Json>,
+    /// About how many bytes it has.
+    pub size: usize,
+}
+
+/// A subscription: its messages come on `samples` until it is dropped.
+#[derive(Debug)]
+pub struct Subscription {
+    /// The type used (`pkg/msg/Name`).
+    pub ty: String,
+    /// The messages, as they come.
+    pub samples: mpsc::Receiver<Received>,
+    /// Keeps the reader alive.
+    pub guard: Box<dyn Any + Send>,
+}
+
+/// The ROS 2 side of the agent.
+pub trait Ros2: Send + Sync + 'static {
+    /// The graph as it is now, without the agent's own node.
+    fn graph(&self) -> Result<Ros2Graph, LinkError>;
+
+    /// A counter bumped each time the graph may have changed.
+    fn graph_changes(&self) -> watch::Receiver<u64>;
+
+    /// Adds definitions of types (`pkg/msg/Name` → `.msg` text); files on
+    /// the machine come first.
+    fn add_types(&self, definitions: &BTreeMap<String, String>) -> Result<(), LinkError>;
+
+    /// Subscribes to `topic`, of type `ty` or else the type its
+    /// publishers have. With `summary`, the values are left out; when
+    /// not said, for images and point clouds ([`LARGE_TYPES`]).
+    fn subscribe(
+        &self,
+        topic: &str,
+        ty: Option<&str>,
+        summary: Option<bool>,
+    ) -> Result<Subscription, LinkError>;
+
+    /// Publishes `value` on `topic`.
+    fn publish(&self, topic: &str, ty: Option<&str>, value: &Json) -> Result<(), LinkError>;
+
+    /// Calls `service` and waits for its reply (blocks).
+    fn call(
+        &self,
+        service: &str,
+        ty: Option<&str>,
+        request: &Json,
+        timeout: Duration,
+    ) -> Result<Json, LinkError>;
+}

@@ -1,5 +1,6 @@
-# A tag vX.Y.Z publishes architecttree-gen for Linux, macOS and Windows on
-# the release of that tag.
+# A tag vX.Y.Z publishes architecttree-gen (the generator CLI) and
+# architecttree-link (the agent that connects the editor to ROS 2) for Linux,
+# macOS and Windows on the release of that tag.
 name: release
 on:
   push:
@@ -29,27 +30,34 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p architecttree-gen
+      - run: cargo build --release --locked --target ${{ matrix.target }} -p architecttree-gen -p architecttree-link
       - name: Package
         shell: bash
         run: |
-          name=architecttree-gen-${GITHUB_REF_NAME}-${{ matrix.target }}
-          mkdir "$name"
-          cp README.md LICENSE-MIT LICENSE-APACHE "$name/"
-          if [ "${{ matrix.archive }}" = zip ]; then
-            cp target/${{ matrix.target }}/release/architecttree-gen.exe "$name/"
-            7z a "$name.zip" "$name" > /dev/null
-            echo "ASSET=$name.zip" >> "$GITHUB_ENV"
-          else
-            cp target/${{ matrix.target }}/release/architecttree-gen "$name/"
-            tar czf "$name.tar.gz" "$name"
-            echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
-          fi
+          assets=()
+          for bin in architecttree-gen architecttree-link; do
+            name=${bin}-${GITHUB_REF_NAME}-${{ matrix.target }}
+            mkdir "$name"
+            cp README.md LICENSE-MIT LICENSE-APACHE "$name/"
+            if [ "$bin" = architecttree-link ]; then
+              cp link/README.md "$name/README-link.md"
+            fi
+            if [ "${{ matrix.archive }}" = zip ]; then
+              cp target/${{ matrix.target }}/release/$bin.exe "$name/"
+              7z a "$name.zip" "$name" > /dev/null
+              assets+=("$name.zip")
+            else
+              cp target/${{ matrix.target }}/release/$bin "$name/"
+              tar czf "$name.tar.gz" "$name"
+              assets+=("$name.tar.gz")
+            fi
+          done
+          echo "ASSETS=${assets[*]}" >> "$GITHUB_ENV"
       - name: Upload
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "architecttree-gen $GITHUB_REF_NAME" || true
-          gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "architecttree-gen and architecttree-link $GITHUB_REF_NAME" || true
+          gh release upload "$GITHUB_REF_NAME" $ASSETS --clobber
