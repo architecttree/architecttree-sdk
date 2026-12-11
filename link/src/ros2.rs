@@ -8,8 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use rustorb_cdr::{ByteOrder, Encoding};
 use rustorb_dds::DynamicData;
 use rustorb_dds::rpc::{Requester, RpcConfig};
+use rustorb_dds_ros2::library::{BaseType, EMPTY_MESSAGE_MEMBER};
+use rustorb_dds_ros2::msg::ArraySpec;
 use rustorb_dds_ros2::{
     Error as RosError, MessageType, Node, QosProfile, RosParticipant, RosPublisher, ServiceType,
     TypeLibrary, UserData,
@@ -17,10 +20,11 @@ use rustorb_dds_ros2::{
 use serde_json::Value as Json;
 use tokio::sync::{mpsc, watch};
 
-use crate::backend::{LARGE_TYPES, LinkError, Received, Ros2, Subscription};
+use crate::backend::{LARGE_TYPES, LinkError, Received, Ros2, Subscription, decode_json};
 use crate::graph::to_protocol;
 use crate::json::{from_json, size_of, to_json};
 use crate::protocol::{ErrorCode, Ros2Graph};
+use crate::record::{Format, Schema, split_definitions};
 
 /// The name of the agent's node.
 pub const NODE_NAME: &str = "architecttree_link";
@@ -226,6 +230,53 @@ impl Ros2 for DdsRos2 {
         Ok(())
     }
 
+    fn format(&self, ty: &str) -> Result<Format, LinkError> {
+        let mt = self.message(ty)?;
+        Ok(Format {
+            message_encoding: "cdr".into(),
+            schema: Some(Schema {
+                name: ty.to_string(),
+                encoding: "ros2msg".into(),
+                data: definition(&mt).into_bytes(),
+            }),
+        })
+    }
+
+    fn encode(&self, ty: &str, value: &Json) -> Result<Vec<u8>, LinkError> {
+        let mt = self.message(ty)?;
+        let v = from_json(value, &mt)?;
+        let d = mt.to_data(&v).map_err(ros_error)?;
+        // ROS 2 writes plain CDR (XCDR1), little endian.
+        d.to_payload(Encoding::Xcdr1, ByteOrder::Little)
+            .map_err(backend)
+    }
+
+    fn decode(
+        &self,
+        ty: &str,
+        encoding: &str,
+        schema: Option<&Schema>,
+        data: &[u8],
+    ) -> Result<Json, LinkError> {
+        if encoding != "cdr" {
+            return decode_json(encoding, data);
+        }
+        let mt = match (self.message(ty), schema) {
+            (Ok(mt), _) => mt,
+            (Err(e), Some(s)) if e.code == ErrorCode::TypeNotFound && s.encoding == "ros2msg" => {
+                let text = String::from_utf8_lossy(&s.data);
+                self.add_types(&split_definitions(ty, &text))?;
+                self.message(ty)?
+            }
+            (Err(e), _) => return Err(e),
+        };
+        let d = DynamicData::from_payload(mt.dynamic_type(), data).map_err(|e| {
+            LinkError::new(ErrorCode::BadRequest, format!("a bad {ty} message: {e}"))
+        })?;
+        let v = mt.from_data(&d).map_err(ros_error)?;
+        Ok(to_json(&v))
+    }
+
     fn subscribe(
         &self,
         topic: &str,
@@ -303,4 +354,51 @@ impl Ros2 for DdsRos2 {
         let v = st.response().from_data(&reply).map_err(ros_error)?;
         Ok(to_json(&v))
     }
+}
+
+/// The `ros2msg` definition of a message type, as rosbag2 records it: its
+/// fields, then each message type it uses after a line of `=` and
+/// `MSG: pkg/Name`. Constants are left out: reading needs only fields.
+pub fn definition(mt: &MessageType) -> String {
+    fn fields(mt: &MessageType, used: &mut Vec<MessageType>) -> String {
+        let mut out = String::new();
+        for f in mt.fields() {
+            if f.name == EMPTY_MESSAGE_MEMBER {
+                continue;
+            }
+            let base = match &f.ty.base {
+                BaseType::Primitive(p) => p.name().to_string(),
+                BaseType::String { wide, bound } => format!(
+                    "{}{}",
+                    if *wide { "wstring" } else { "string" },
+                    bound.map(|b| format!("<={b}")).unwrap_or_default()
+                ),
+                BaseType::Message(m) => {
+                    if !used.iter().any(|u| u.name() == m.name()) {
+                        used.push(m.clone());
+                    }
+                    format!("{}/{}", m.name().package, m.name().name)
+                }
+            };
+            let array = match f.ty.array {
+                ArraySpec::None => String::new(),
+                ArraySpec::Fixed(n) => format!("[{n}]"),
+                ArraySpec::Bounded(n) => format!("[<={n}]"),
+                ArraySpec::Unbounded => "[]".into(),
+            };
+            out.push_str(&format!("{base}{array} {}\n", f.name));
+        }
+        out
+    }
+    let mut used = Vec::new();
+    let mut out = fields(mt, &mut used);
+    let mut i = 0;
+    while i < used.len() {
+        let m = used[i].clone();
+        out.push_str(&"=".repeat(80));
+        out.push_str(&format!("\nMSG: {}/{}\n", m.name().package, m.name().name));
+        out.push_str(&fields(&m, &mut used));
+        i += 1;
+    }
+    out
 }

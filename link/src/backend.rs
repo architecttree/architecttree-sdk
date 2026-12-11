@@ -9,6 +9,7 @@ use serde_json::Value as Json;
 use tokio::sync::{mpsc, watch};
 
 use crate::protocol::{ErrorCode, Ros2Graph, RtmGraph};
+use crate::record::{Format, Schema};
 
 /// Types whose samples are summaries unless the browser asks otherwise.
 pub const LARGE_TYPES: &[&str] = &[
@@ -113,6 +114,29 @@ pub trait Ros2: Send + Sync + 'static {
         request: &Json,
         timeout: Duration,
     ) -> Result<Json, LinkError>;
+
+    /// How messages of `ty` are recorded; JSON unless the middleware
+    /// knows better (ROS 2: CDR with the `.msg` definitions).
+    fn format(&self, _ty: &str) -> Result<Format, LinkError> {
+        Ok(Format::json())
+    }
+
+    /// A message of `ty` as [`format`](Ros2::format) records it.
+    fn encode(&self, _ty: &str, value: &Json) -> Result<Vec<u8>, LinkError> {
+        Ok(serde_json::to_vec(value).expect("serializable"))
+    }
+
+    /// A recorded message of `ty` in `encoding` as JSON; `schema` is the
+    /// recording's definition of the type, for types the machine lacks.
+    fn decode(
+        &self,
+        _ty: &str,
+        encoding: &str,
+        _schema: Option<&Schema>,
+        data: &[u8],
+    ) -> Result<Json, LinkError> {
+        decode_json(encoding, data)
+    }
 }
 
 /// The OpenRTM-aist side of the agent. Ports are named
@@ -142,4 +166,16 @@ pub trait Rtm: Send + Sync + 'static {
         component: &str,
         values: &BTreeMap<String, Json>,
     ) -> Result<BTreeMap<String, Option<String>>, LinkError>;
+}
+
+/// A message recorded as JSON.
+pub fn decode_json(encoding: &str, data: &[u8]) -> Result<Json, LinkError> {
+    if encoding != "json" {
+        return Err(LinkError::new(
+            ErrorCode::BadRequest,
+            format!("messages in {encoding} cannot be read here"),
+        ));
+    }
+    serde_json::from_slice(data)
+        .map_err(|e| LinkError::new(ErrorCode::BadRequest, format!("a bad JSON message: {e}")))
 }

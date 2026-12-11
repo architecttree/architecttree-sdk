@@ -15,6 +15,7 @@ pub mod graph;
 pub mod json;
 pub mod params;
 pub mod protocol;
+pub mod record;
 pub mod ros2;
 pub mod rtm;
 pub mod server;

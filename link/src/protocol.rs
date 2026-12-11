@@ -111,6 +111,52 @@ pub enum ClientMessage {
         #[serde(default)]
         set: Option<BTreeMap<String, Json>>,
     },
+    /// Records topics and ports to a new file in the agent's folder of
+    /// recordings, until `record_stop` (or the browser goes). Needs no
+    /// write access: nothing is sent to the running system.
+    Record {
+        /// `record_stop` names it.
+        id: u64,
+        /// The topics and ports.
+        endpoints: Vec<Endpoint>,
+        /// Begins the file's name.
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Ends a recording.
+    RecordStop {
+        /// The recording's id.
+        id: u64,
+    },
+    /// Lists the recordings in the agent's folder.
+    Recordings {
+        /// The answer carries it.
+        id: u64,
+    },
+    /// Sends the messages of a recording as samples carrying `id` and
+    /// their endpoint, at the pace they were recorded; `unsubscribe`
+    /// stops it.
+    Replay {
+        /// Chosen by the browser; samples carry it as `sub`.
+        id: u64,
+        /// The recording, as `recordings` names it.
+        file: String,
+        /// The topics and ports to send (by name); all when left out.
+        #[serde(default)]
+        endpoints: Option<Vec<String>>,
+        /// From this time (seconds since 1970).
+        #[serde(default)]
+        from: Option<f64>,
+        /// Up to this time.
+        #[serde(default)]
+        to: Option<f64>,
+        /// How much faster than recorded (default 1); 0 for all at once.
+        #[serde(default)]
+        speed: Option<f64>,
+        /// Sizes, not values (default: for images and point clouds).
+        #[serde(default)]
+        summary: Option<bool>,
+    },
 }
 
 /// A message from the agent.
@@ -170,6 +216,9 @@ pub enum AgentMessage {
         /// Instead of the value, for large messages.
         #[serde(skip_serializing_if = "Option::is_none")]
         summary: Option<Summary>,
+        /// In a replay: the topic or port it was recorded from.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        endpoint: Option<Box<Endpoint>>,
     },
     /// A `publish` with an id was sent.
     Published {
@@ -194,6 +243,57 @@ pub enum AgentMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         results: Option<BTreeMap<String, Option<String>>>,
     },
+    /// A recording started.
+    Recording {
+        /// The recording's id.
+        id: u64,
+        /// Its file in the agent's folder.
+        file: String,
+    },
+    /// A recording ended.
+    Recorded {
+        /// The recording's id.
+        id: u64,
+        /// Its file.
+        file: String,
+        /// How many messages it has.
+        messages: u64,
+        /// The first message's time (seconds since 1970).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start: Option<f64>,
+        /// The last message's time.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        end: Option<f64>,
+    },
+    /// The recordings in the agent's folder.
+    RecordingList {
+        /// The request's id.
+        id: u64,
+        /// By name.
+        files: Vec<RecordingFile>,
+    },
+    /// A replay starts: what the recording holds.
+    Replaying {
+        /// The replay's id.
+        id: u64,
+        /// The recording.
+        file: String,
+        /// The first message's time.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start: Option<f64>,
+        /// The last message's time.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        end: Option<f64>,
+        /// Its topics and ports.
+        channels: Vec<RecordedChannel>,
+    },
+    /// A replay sent its last message.
+    Replayed {
+        /// The replay's id.
+        id: u64,
+        /// How many it sent.
+        messages: u64,
+    },
     /// Something failed.
     Error {
         /// The id of the message that failed, if it had one.
@@ -204,6 +304,33 @@ pub enum AgentMessage {
         /// For people.
         message: String,
     },
+}
+
+/// A recording in the agent's folder.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct RecordingFile {
+    /// Its path in the folder (`run-20261211-101500.mcap`,
+    /// `rosbag2_x/rosbag2_x_0.mcap`).
+    pub file: String,
+    /// Bytes.
+    pub size: u64,
+    /// When it was last written (seconds since 1970).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified: Option<f64>,
+}
+
+/// A topic or port in a recording.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct RecordedChannel {
+    /// `ros2.topic` or `rtm.port`.
+    pub kind: String,
+    /// Its name.
+    pub name: String,
+    /// Its type.
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// How many messages.
+    pub messages: u64,
 }
 
 /// What a sample in summary has instead of its value.

@@ -13,7 +13,9 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 base64 = "0.22"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+mcap = "0.26"
 rand = "0.9"
+rustorb-cdr = "0.8.2"
 rustorb-dds = "0.5.0"
 rustorb-dds-ros2 = "0.5.0"
 rustorb-core = "0.9.1"

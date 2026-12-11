@@ -49,6 +49,10 @@ struct Cli {
     /// run on another machine [default: 127.0.0.1].
     #[arg(long, value_name = "HOST")]
     rtm_host: Option<String>,
+    /// The folder recordings are written to and read from; put rosbag2
+    /// MCAP files here to replay them [default: ~/architecttree-recordings].
+    #[arg(long, value_name = "DIR")]
+    record_dir: Option<PathBuf>,
     /// The settings file [default: ~/.config/architecttree-link/config.toml].
     #[arg(long)]
     config: Option<PathBuf>,
@@ -125,6 +129,12 @@ fn main() -> anyhow::Result<()> {
     let mut msg_dirs = cli.msg_dirs.clone();
     msg_dirs.extend(file.msg_dirs.iter().cloned());
 
+    let record_dir = cli
+        .record_dir
+        .clone()
+        .or(file.record_dir.clone())
+        .unwrap_or_else(config::default_record_dir);
+
     let ros2 = DdsRos2::new(domain, &msg_dirs).context("joining ROS 2 (DDS)")?;
     let naming = cli.naming.clone().or(file.naming.clone());
     let rtm: Option<Arc<dyn Rtm>> = match &naming {
@@ -148,6 +158,7 @@ fn main() -> anyhow::Result<()> {
             origins,
             allow_write,
             write_topics: write_topics.clone(),
+            record_dir: record_dir.clone(),
         },
         ros2: Arc::new(ros2),
         rtm,
@@ -182,6 +193,7 @@ fn main() -> anyhow::Result<()> {
                 .map(|n| format!(", OpenRTM naming {n}"))
                 .unwrap_or_default()
         );
+        eprintln!("Recordings in {}.", record_dir.display());
         eprintln!("Connect from the editor of ArchitectTree. Ctrl-C to stop.");
         axum::serve(listener, router(agent))
             .with_graceful_shutdown(async {

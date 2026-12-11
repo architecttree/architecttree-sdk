@@ -212,6 +212,7 @@ struct Running {
     rtm: Arc<FakeRtm>,
     codes: Arc<Mutex<Vec<(String, String)>>>,
     schema: Arc<jsonschema::Validator>,
+    recordings: tempfile::TempDir,
 }
 
 fn schema() -> jsonschema::Validator {
@@ -235,6 +236,7 @@ async fn start_with(allow_write: bool, write_topics: &[&str], openrtm: bool) -> 
     let ros2 = Arc::new(FakeRos2::default());
     let codes = Arc::new(Mutex::new(Vec::new()));
     let shown = codes.clone();
+    let recordings = tempfile::tempdir().unwrap();
     let agent = Agent {
         settings: Settings {
             port,
@@ -244,6 +246,7 @@ async fn start_with(allow_write: bool, write_topics: &[&str], openrtm: bool) -> 
                 .collect(),
             allow_write,
             write_topics: write_topics.iter().map(|s| s.to_string()).collect(),
+            record_dir: recordings.path().to_path_buf(),
         },
         ros2: ros2.clone(),
         rtm: openrtm.then(|| rtm.clone() as Arc<dyn Rtm>),
@@ -260,6 +263,7 @@ async fn start_with(allow_write: bool, write_topics: &[&str], openrtm: bool) -> 
         rtm,
         codes,
         schema: Arc::new(schema()),
+        recordings,
     }
 }
 
@@ -776,4 +780,212 @@ async fn says_openrtm_is_off_without_a_naming_service() {
         .ask(json!({"op": "subscribe", "id": 1, "endpoint": out}))
         .await;
     assert_eq!(m["code"], "unsupported_endpoint");
+}
+
+fn received_at(t: f64, i: i64) -> Received {
+    Received {
+        at: SystemTime::UNIX_EPOCH + Duration::from_secs_f64(t),
+        value: Some(json!({"data": format!("hello {i}")})),
+        size: 12,
+    }
+}
+
+/// Receives until a message with `op`, skipping samples of others.
+async fn until(c: &mut Client, op: &str) -> Json {
+    loop {
+        let m = c.recv().await;
+        if m["op"] == op || m["op"] == "error" {
+            return m;
+        }
+    }
+}
+
+#[tokio::test]
+async fn records_topics_and_ports_to_a_file_without_write_access() {
+    let r = start_with(false, &[], true).await;
+    let (mut c, _) = paired(&r).await;
+    let out = format!("{TALKER}:Talker0.out");
+    let m = c
+        .ask(
+            json!({"op": "record", "id": 5, "name": "first run", "endpoints": [
+                {"kind": "ros2.topic", "name": "/chatter"},
+                {"kind": "rtm.port", "name": out},
+            ]}),
+        )
+        .await;
+    assert_eq!(m["op"], "recording", "{m}");
+    assert_eq!(m["id"], 5);
+    let file = m["file"].as_str().unwrap().to_string();
+    assert!(
+        file.starts_with("first_run-") && file.ends_with(".mcap"),
+        "{file}"
+    );
+
+    let feed = r.ros2.feed();
+    let port = r.rtm.feeds.lock().unwrap().last().unwrap().clone();
+    feed.send(received_at(100.0, 1)).await.unwrap();
+    port.send(Received {
+        at: SystemTime::UNIX_EPOCH + Duration::from_secs_f64(100.25),
+        value: Some(json!({"data": 42})),
+        size: 4,
+    })
+    .await
+    .unwrap();
+    feed.send(received_at(100.5, 2)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let m = c.ask(json!({"op": "record_stop", "id": 5})).await;
+    assert_eq!(
+        m,
+        json!({"op": "recorded", "id": 5, "file": file, "messages": 3, "start": 100.0, "end": 100.5})
+    );
+    assert!(r.recordings.path().join(&file).exists());
+
+    let m = c.ask(json!({"op": "recordings", "id": 6})).await;
+    assert_eq!(m["op"], "recording_list");
+    assert_eq!(m["id"], 6);
+    assert_eq!(m["files"][0]["file"], file.as_str());
+    assert!(m["files"][0]["size"].as_u64().unwrap() > 0);
+
+    // Stopping what is not recorded.
+    let m = c.ask(json!({"op": "record_stop", "id": 99})).await;
+    assert_eq!(m["code"], "not_found");
+    // Nothing to record.
+    let m = c
+        .ask(json!({"op": "record", "id": 7, "endpoints": []}))
+        .await;
+    assert_eq!(m["code"], "bad_request");
+    let m = c
+        .ask(json!({"op": "record", "id": 8, "endpoints": [{"kind": "ros2.topic", "name": "/nothing"}]}))
+        .await;
+    assert_eq!(m["code"], "not_found");
+}
+
+#[tokio::test]
+async fn replays_a_recording_at_its_pace_or_all_at_once() {
+    let r = start_with(false, &[], true).await;
+    let (mut c, _) = paired(&r).await;
+    c.ask(json!({"op": "record", "id": 1, "name": "r", "endpoints": [
+        {"kind": "ros2.topic", "name": "/chatter"},
+        {"kind": "rtm.port", "name": format!("{TALKER}:Talker0.out")},
+    ]}))
+    .await;
+    let feed = r.ros2.feed();
+    let port = r.rtm.feeds.lock().unwrap().last().unwrap().clone();
+    feed.send(received_at(200.0, 1)).await.unwrap();
+    port.send(Received {
+        at: SystemTime::UNIX_EPOCH + Duration::from_secs_f64(200.2),
+        value: Some(json!({"data": 42})),
+        size: 4,
+    })
+    .await
+    .unwrap();
+    feed.send(received_at(200.4, 2)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let file = c.ask(json!({"op": "record_stop", "id": 1})).await["file"].clone();
+
+    // All at once (speed 0): what is in it, then every message, then done.
+    let m = c
+        .ask(json!({"op": "replay", "id": 2, "file": file, "speed": 0}))
+        .await;
+    assert_eq!(m["op"], "replaying", "{m}");
+    assert_eq!(m["start"], 200.0);
+    assert_eq!(m["end"], 200.4);
+    assert_eq!(
+        m["channels"],
+        json!([
+            {"kind": "ros2.topic", "name": "/chatter", "type": "std_msgs/msg/String", "messages": 2},
+            {"kind": "rtm.port", "name": format!("{TALKER}:Talker0.out"), "type": "IDL:RTC/TimedLong:1.0", "messages": 1},
+        ])
+    );
+    let mut got = Vec::new();
+    for _ in 0..3 {
+        let m = c.recv().await;
+        assert_eq!(m["op"], "sample", "{m}");
+        assert_eq!(m["sub"], 2);
+        got.push((
+            m["t"].as_f64().unwrap(),
+            m["endpoint"]["name"].clone(),
+            m["value"].clone(),
+        ));
+    }
+    assert_eq!(
+        got[0],
+        (200.0, json!("/chatter"), json!({"data": "hello 1"}))
+    );
+    assert_eq!(got[1].1, json!(format!("{TALKER}:Talker0.out")));
+    assert_eq!(got[1].2, json!({"data": 42}));
+    assert_eq!(got[2].2, json!({"data": "hello 2"}));
+    assert_eq!(
+        c.recv().await,
+        json!({"op": "replayed", "id": 2, "messages": 3})
+    );
+
+    // At its pace, twice as fast, one topic, from a time: 0.2 s apart in
+    // the recording are 0.1 s apart now.
+    let started = std::time::Instant::now();
+    let m = c
+        .ask(json!({"op": "replay", "id": 3, "file": file, "speed": 2, "endpoints": ["/chatter"]}))
+        .await;
+    assert_eq!(m["op"], "replaying");
+    c.recv().await;
+    c.recv().await;
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(180) && took < Duration::from_millis(1500),
+        "{took:?}"
+    );
+    assert_eq!(until(&mut c, "replayed").await["messages"], 2);
+
+    let m = c
+        .ask(json!({"op": "replay", "id": 4, "file": file, "speed": 0, "from": 200.1, "to": 200.3}))
+        .await;
+    assert_eq!(m["op"], "replaying");
+    let m = c.recv().await;
+    assert_eq!(m["value"], json!({"data": 42}));
+    assert_eq!(c.recv().await["op"], "replayed");
+
+    // A long replay stops with unsubscribe.
+    let m = c
+        .ask(json!({"op": "replay", "id": 5, "file": file, "speed": 0.001}))
+        .await;
+    assert_eq!(m["op"], "replaying");
+    c.recv().await;
+    c.send(json!({"op": "unsubscribe", "id": 5})).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(400), c.recv())
+            .await
+            .is_err()
+    );
+
+    // Only files in the folder.
+    for bad in ["../x.mcap", "/etc/passwd", "missing.mcap"] {
+        let m = c.ask(json!({"op": "replay", "id": 6, "file": bad})).await;
+        assert_eq!(m["op"], "error", "{bad}");
+        assert_eq!(m["id"], 6);
+    }
+}
+
+#[tokio::test]
+async fn finishes_a_recording_when_the_browser_goes() {
+    let r = start(false, &[]).await;
+    let (mut c, _) = paired(&r).await;
+    let m = c
+        .ask(json!({"op": "record", "id": 1, "name": "left", "endpoints": [{"kind": "ros2.topic", "name": "/chatter"}]}))
+        .await;
+    let file = m["file"].as_str().unwrap().to_string();
+    r.ros2.feed().send(received_at(300.0, 1)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(c);
+    let path = r.recordings.path().join(&file);
+    let mut info = None;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if let Ok(i) = architecttree_link::record::info(&path) {
+            info = Some(i);
+            break;
+        }
+    }
+    let info = info.expect("a finished file");
+    assert_eq!(info.channels[0].messages, 1);
 }

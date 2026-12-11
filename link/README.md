@@ -41,13 +41,25 @@ connections need no code.
 | `--naming HOST:PORT` | Also OpenRTM-aist: the RT components of this naming service (such as `localhost:2809`) |
 | `--rtm-host HOST` | The address the components reach the agent at, when they run on another machine (default `127.0.0.1`) |
 | `--msg-dir DIR` | More `.msg` / `.srv` files (repeatable); the editor also sends the types of the model |
+| `--record-dir DIR` | Where recordings go and are read from (default `~/architecttree-recordings`) |
 | `--port N` | Another port than 7447 |
 | `--origin URL` | Another site that may connect (repeatable) |
 | `architecttree-link tokens` | The paired browsers; `tokens revoke <id>` or `tokens revoke all` |
 
 The same settings can go in `~/.config/architecttree-link/config.toml`
 (`port`, `domain`, `allow-write`, `write-topics`, `msg-dirs`, `origins`,
-`naming`, `rtm-host`).
+`naming`, `rtm-host`, `record-dir`).
+
+### Recordings
+
+The editor can have the agent record topics and ports to an
+[MCAP](https://mcap.dev) file in `~/architecttree-recordings` (nothing is
+sent to the server), and replay it later. ROS 2 topics are written as
+`ros2 bag record -s mcap` writes them (CDR with `ros2msg` definitions), so
+`ros2 bag play` and Foxglove read the files; OpenRTM-aist ports are written
+as JSON. To replay a bag recorded by rosbag2, put its folder (or its `.mcap`
+file) in the folder of recordings; types the machine does not have are
+read from the definitions in the file.
 
 ### OpenRTM-aist
 
@@ -70,6 +82,8 @@ with write access, through the editor.
   the browser's Origin and the Host header), and only after pairing with the
   code shown in your terminal. Tokens are kept hashed, per site, in
   `~/.config/architecttree-link/tokens.json`.
+- Recordings are written to its folder of recordings only, under names it
+  makes, and only the files in that folder (and one level down) are read.
 - By default it only reads. Publishing, service calls and parameter changes
   need `--allow-write` (or `--write-topic`), and the editor shows when a
   connection may write. Services that only read (a managed node's
@@ -84,7 +98,8 @@ token) or `pair`; `graph` (the nodes with their publishers, subscribers,
 services and clients, sent again when it changes); `types` (`.msg` texts from
 the model); `subscribe` (thinned to `maxRate` per second, the latest kept;
 images and point clouds as their size only unless asked); `publish`; `call`;
-`param` (`get` / `set`).
+`param` (`get` / `set`); `record` / `record_stop`, `recordings` and `replay`
+(the messages of a recording as samples, at the pace recorded or faster).
 
 ## Trying it with ROS 2 Jazzy in Docker
 

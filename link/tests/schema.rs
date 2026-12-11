@@ -38,6 +38,10 @@ fn client_messages_of_the_schema_are_read() {
         json!({"op": "call", "id": 8, "endpoint": {"kind": "ros2.service", "name": "/plan", "type": "nav_msgs/srv/GetPlan"}, "request": {}, "timeout": 2}),
         json!({"op": "param", "id": 9, "node": "/planner", "set": {"rate": 5.0}}),
         json!({"op": "param", "id": 10, "node": "/planner", "get": ["rate"]}),
+        json!({"op": "record", "id": 11, "name": "run", "endpoints": [{"kind": "ros2.topic", "name": "/scan"}]}),
+        json!({"op": "record_stop", "id": 11}),
+        json!({"op": "recordings", "id": 12}),
+        json!({"op": "replay", "id": 13, "file": "run-20261211-101500.mcap", "endpoints": ["/scan"], "from": 1.5, "to": 2.5, "speed": 2, "summary": false}),
     ] {
         let errors: Vec<String> = v.iter_errors(&m).map(|e| e.to_string()).collect();
         assert!(errors.is_empty(), "{m}: {errors:?}");

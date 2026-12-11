@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -19,12 +20,15 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::auth::{Pairing, TokenStore, host_allowed, origin_allowed};
-use crate::backend::{LinkError, READ_ONLY_SERVICES, Received, Ros2, Rtm, Subscription};
+use crate::backend::{
+    LARGE_TYPES, LinkError, READ_ONLY_SERVICES, Received, Ros2, Rtm, Subscription, decode_json,
+};
 use crate::params;
 use crate::protocol::{
     AgentMessage, ClientMessage, Endpoint, ErrorCode, PROTOCOL, ROS2_SERVICE, ROS2_TOPIC, RTM_PORT,
-    RtmGraph, Summary,
+    RecordedChannel, RtmGraph, Summary,
 };
+use crate::record::{self, Channel, Format, Recorder, Stats};
 
 /// Samples per second when the browser does not say.
 pub const DEFAULT_MAX_RATE: f64 = 10.0;
@@ -52,6 +56,8 @@ pub struct Settings {
     pub allow_write: bool,
     /// Topics and services that may be written anyway.
     pub write_topics: Vec<String>,
+    /// The folder of recordings.
+    pub record_dir: PathBuf,
 }
 
 /// The agent: its settings, its middleware and who is paired.
@@ -124,7 +130,33 @@ struct Session {
     out: mpsc::Sender<AgentMessage>,
     authorized: bool,
     subscriptions: HashMap<u64, JoinHandle<()>>,
+    recordings: HashMap<u64, Recording>,
     graph_watch: Option<JoinHandle<()>>,
+}
+
+/// A recording going on: a task per endpoint hands the messages to a
+/// thread writing the file.
+struct Recording {
+    file: String,
+    feeders: Vec<JoinHandle<()>>,
+    writer: std::thread::JoinHandle<Result<Stats, LinkError>>,
+}
+
+impl Recording {
+    /// Stops taking messages and ends the file.
+    async fn finish(self) -> Result<Stats, LinkError> {
+        for f in &self.feeders {
+            f.abort();
+        }
+        for f in self.feeders {
+            let _ = f.await;
+        }
+        let writer = self.writer;
+        tokio::task::spawn_blocking(move || writer.join())
+            .await
+            .map_err(|e| LinkError::new(ErrorCode::Backend, e.to_string()))?
+            .map_err(|_| LinkError::new(ErrorCode::Backend, "the recording's writer failed"))?
+    }
 }
 
 async fn run(agent: Arc<Agent>, origin: String, socket: WebSocket) {
@@ -144,6 +176,7 @@ async fn run(agent: Arc<Agent>, origin: String, socket: WebSocket) {
         out,
         authorized: false,
         subscriptions: HashMap::new(),
+        recordings: HashMap::new(),
         graph_watch: None,
     };
     while let Some(Ok(m)) = stream.next().await {
@@ -155,6 +188,11 @@ async fn run(agent: Arc<Agent>, origin: String, socket: WebSocket) {
     }
     for (_, task) in s.subscriptions.drain() {
         task.abort();
+    }
+    for (_, r) in s.recordings.drain() {
+        if let Err(e) = r.finish().await {
+            eprintln!("architecttree-link: {e}");
+        }
     }
     if let Some(t) = s.graph_watch.take() {
         t.abort();
@@ -247,6 +285,31 @@ impl Session {
                 timeout,
             } => self.call(id, endpoint, request, timeout).await,
             ClientMessage::Param { id, node, get, set } => self.param(id, node, get, set).await,
+            ClientMessage::Record {
+                id,
+                endpoints,
+                name,
+            } => self.record(id, endpoints, name).await,
+            ClientMessage::RecordStop { id } => self.record_stop(id).await,
+            ClientMessage::Recordings { id } => {
+                let dir = self.agent.settings.record_dir.clone();
+                let files = tokio::task::spawn_blocking(move || record::list(&dir))
+                    .await
+                    .unwrap_or_default();
+                self.send(AgentMessage::RecordingList { id, files }).await
+            }
+            ClientMessage::Replay {
+                id,
+                file,
+                endpoints,
+                from,
+                to,
+                speed,
+                summary,
+            } => {
+                self.replay(id, file, endpoints, from, to, speed, summary)
+                    .await
+            }
         }
     }
 
@@ -624,6 +687,282 @@ impl Session {
 }
 
 impl Session {
+    fn in_use(&self, id: u64) -> bool {
+        self.subscriptions
+            .get(&id)
+            .is_some_and(|t| !t.is_finished())
+            || self.recordings.contains_key(&id)
+    }
+
+    async fn record(&mut self, id: u64, endpoints: Vec<Endpoint>, name: Option<String>) {
+        if endpoints.is_empty() {
+            return self
+                .send(AgentMessage::error(
+                    Some(id),
+                    ErrorCode::BadRequest,
+                    "name the topics and ports to record",
+                ))
+                .await;
+        }
+        if self.in_use(id) {
+            return self
+                .send(AgentMessage::error(
+                    Some(id),
+                    ErrorCode::BadRequest,
+                    format!("{id} is in use"),
+                ))
+                .await;
+        }
+        // Subscribe to everything first: nothing is written when one fails.
+        let mut subs = Vec::new();
+        for e in &endpoints {
+            let rtm = if e.kind == RTM_PORT {
+                match self.rtm(Some(id)) {
+                    Ok(r) => Some(r),
+                    Err(m) => return self.send(m).await,
+                }
+            } else {
+                if let Err(m) = Self::check_kind(Some(id), e, ROS2_TOPIC) {
+                    return self.send(m).await;
+                }
+                None
+            };
+            let ros2 = self.agent.ros2.clone();
+            let e = e.clone();
+            let made = blocking(move || {
+                let sub = match &rtm {
+                    Some(rtm) => rtm.subscribe(&e.name, Some(false))?,
+                    None => ros2.subscribe(&e.name, e.ty.as_deref(), Some(false))?,
+                };
+                let format = match rtm {
+                    Some(_) => Format::json(),
+                    None => ros2.format(&sub.ty)?,
+                };
+                Ok((e, sub, format))
+            })
+            .await;
+            match made {
+                Ok(s) => subs.push(s),
+                Err(e) => return self.fail(Some(id), e).await,
+            }
+        }
+        let dir = self.agent.settings.record_dir.clone();
+        let file = record::file_name(name.as_deref(), SystemTime::now());
+        let channels: Vec<Channel> = subs
+            .iter()
+            .map(|(e, sub, format)| Channel {
+                kind: e.kind.clone(),
+                name: e.name.clone(),
+                ty: sub.ty.clone(),
+                format: format.clone(),
+            })
+            .collect();
+        let path = dir.join(&file);
+        let recorder = match blocking(move || {
+            std::fs::create_dir_all(&dir).map_err(|e| {
+                LinkError::new(ErrorCode::Backend, format!("making {}: {e}", dir.display()))
+            })?;
+            Recorder::create(&path, channels)
+        })
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return self.fail(Some(id), e).await,
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, SystemTime, Vec<u8>)>();
+        let writer = std::thread::spawn(move || {
+            let mut recorder = recorder;
+            let mut failed = None;
+            while let Ok((channel, at, data)) = rx.recv() {
+                if failed.is_none()
+                    && let Err(e) = recorder.write(channel, at, &data)
+                {
+                    failed = Some(e);
+                }
+            }
+            let stats = recorder.finish();
+            match failed {
+                Some(e) => Err(e),
+                None => stats,
+            }
+        });
+        let mut feeders = Vec::new();
+        for (i, (e, mut sub, format)) in subs.into_iter().enumerate() {
+            let tx = tx.clone();
+            let ros2 = self.agent.ros2.clone();
+            let ty = sub.ty.clone();
+            let json = format.message_encoding == "json" || e.kind == RTM_PORT;
+            feeders.push(tokio::spawn(async move {
+                while let Some(r) = sub.samples.recv().await {
+                    let Some(value) = r.value else { continue };
+                    let data = if json {
+                        serde_json::to_vec(&value).expect("serializable")
+                    } else {
+                        match ros2.encode(&ty, &value) {
+                            Ok(d) => d,
+                            Err(_) => continue,
+                        }
+                    };
+                    if tx.send((i, r.at, data)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        drop(tx);
+        self.recordings.insert(
+            id,
+            Recording {
+                file: file.clone(),
+                feeders,
+                writer,
+            },
+        );
+        self.send(AgentMessage::Recording { id, file }).await;
+    }
+
+    async fn record_stop(&mut self, id: u64) {
+        let Some(r) = self.recordings.remove(&id) else {
+            return self
+                .send(AgentMessage::error(
+                    Some(id),
+                    ErrorCode::NotFound,
+                    format!("no recording {id}"),
+                ))
+                .await;
+        };
+        let file = r.file.clone();
+        match r.finish().await {
+            Ok(s) => {
+                self.send(AgentMessage::Recorded {
+                    id,
+                    file,
+                    messages: s.messages,
+                    start: s.start,
+                    end: s.end,
+                })
+                .await
+            }
+            Err(e) => self.fail(Some(id), e).await,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn replay(
+        &mut self,
+        id: u64,
+        file: String,
+        endpoints: Option<Vec<String>>,
+        from: Option<f64>,
+        to: Option<f64>,
+        speed: Option<f64>,
+        summary: Option<bool>,
+    ) {
+        let speed = speed.unwrap_or(1.0);
+        if !speed.is_finite() || speed < 0.0 {
+            return self
+                .send(AgentMessage::error(
+                    Some(id),
+                    ErrorCode::BadRequest,
+                    "speed is 0 or more",
+                ))
+                .await;
+        }
+        if self.in_use(id) {
+            return self
+                .send(AgentMessage::error(
+                    Some(id),
+                    ErrorCode::BadRequest,
+                    format!("{id} is in use"),
+                ))
+                .await;
+        }
+        let dir = self.agent.settings.record_dir.clone();
+        let ros2 = self.agent.ros2.clone();
+        let name = file.clone();
+        let read = blocking(move || {
+            let path = record::resolve(&dir, &name)?;
+            let info = record::info(&path)?;
+            let messages = record::messages(&path, endpoints.as_deref(), from, to)?;
+            let mut out = Vec::with_capacity(messages.len());
+            for m in messages {
+                let large = summary.unwrap_or(LARGE_TYPES.contains(&m.ty.as_str()));
+                let value = if large {
+                    None
+                } else if m.kind == ROS2_TOPIC {
+                    Some(ros2.decode(&m.ty, &m.message_encoding, m.schema.as_ref(), &m.data)?)
+                } else {
+                    Some(decode_json(&m.message_encoding, &m.data)?)
+                };
+                out.push((
+                    Endpoint {
+                        kind: m.kind,
+                        name: m.name,
+                        ty: None,
+                    },
+                    Received {
+                        at: SystemTime::UNIX_EPOCH + Duration::from_secs_f64(m.at.max(0.0)),
+                        value,
+                        size: m.data.len(),
+                    },
+                ));
+            }
+            Ok((info, out))
+        })
+        .await;
+        let (info, messages) = match read {
+            Ok(r) => r,
+            Err(e) => return self.fail(Some(id), e).await,
+        };
+        self.send(AgentMessage::Replaying {
+            id,
+            file,
+            start: info.start,
+            end: info.end,
+            channels: info
+                .channels
+                .into_iter()
+                .map(|c| RecordedChannel {
+                    kind: c.kind,
+                    name: c.name,
+                    ty: c.ty,
+                    messages: c.messages,
+                })
+                .collect(),
+        })
+        .await;
+        let out = self.out.clone();
+        self.subscriptions.insert(
+            id,
+            tokio::spawn(async move {
+                let first = messages.first().map(|(_, r)| r.at);
+                let started = tokio::time::Instant::now();
+                let mut meter = RateMeter::default();
+                let mut sent = 0;
+                for (endpoint, r) in messages {
+                    if speed > 0.0
+                        && let Some(first) = first
+                    {
+                        let after = r.at.duration_since(first).unwrap_or_default();
+                        tokio::time::sleep_until(started + after.div_f64(speed)).await;
+                    }
+                    meter.record(Instant::now());
+                    let mut m = sample(id, r, meter.rate(Instant::now()));
+                    if let AgentMessage::Sample { endpoint: e, .. } = &mut m {
+                        *e = Some(Box::new(endpoint));
+                    }
+                    if out.send(m).await.is_err() {
+                        return;
+                    }
+                    sent += 1;
+                }
+                let _ = out
+                    .send(AgentMessage::Replayed { id, messages: sent })
+                    .await;
+            }),
+        );
+    }
+
     /// `param` for an RT component: its active configuration set.
     async fn configuration(
         &mut self,
@@ -719,6 +1058,7 @@ fn sample(sub: u64, r: Received, rate: f64) -> AgentMessage {
         value: r.value,
         rate,
         summary,
+        endpoint: None,
     }
 }
 

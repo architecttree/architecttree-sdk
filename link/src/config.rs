@@ -31,6 +31,18 @@ pub struct FileConfig {
     /// Where the components can reach the agent's in ports (else
     /// 127.0.0.1).
     pub rtm_host: Option<String>,
+    /// The folder of recordings (else `~/architecttree-recordings`).
+    pub record_dir: Option<PathBuf>,
+}
+
+/// The default folder of recordings: `architecttree-recordings` in the
+/// home folder, else in the current one.
+pub fn default_record_dir() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join("architecttree-recordings")
 }
 
 /// The agent's folder: `$XDG_CONFIG_HOME/architecttree-link`,
