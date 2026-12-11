@@ -1,0 +1,11 @@
+# The SDK for ArchitectTree code generators (docs/design/code-generators.md):
+# the Rust crate for WASM generators, its examples and the CLI
+# architecttree-gen. Not part of the server (backend/).
+[workspace]
+resolver = "3"
+members = ["generator-core", "rust/architecttree-generator", "rust/examples/parts-readme", "cli"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/architecttree/architecttree-sdk"

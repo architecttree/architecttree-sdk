@@ -1,0 +1,25 @@
+# A small template generator for the CLI's tests: a list of a system's
+# parts, and a file per part that is yours after the first time.
+[generator]
+name = "parts-list"
+version = "0.1.0"
+kind = "template"
+description = "A list of a system's parts"
+schema = 1
+roots = ["PartDefinition"]
+
+[[options]]
+name = "comment"
+type = "enum"
+values = ["#", "//"]
+default = "#"
+
+[[files]]
+template = "list.tera"
+path = "{{ root.name | snake_case }}/parts.txt"
+
+[[files]]
+for_each = "parts_of_root"
+template = "part.tera"
+path = "{{ e.name | snake_case }}.txt"
+mode = "once"

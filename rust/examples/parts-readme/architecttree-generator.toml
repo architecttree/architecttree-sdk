@@ -1,0 +1,18 @@
+# An example WASM generator (sdk/rust/examples/parts-readme): a README.md
+# listing the parts of a system and their ports. Build:
+#   cargo build --release --target wasm32-wasip2 -p parts-readme
+# and put target/wasm32-wasip2/release/parts_readme.wasm in the zip as
+# generator.wasm, next to this file.
+[generator]
+name = "parts-readme"
+version = "0.1.0"
+kind = "wasm"
+description = "README.md listing a system's parts and their ports (an example WASM generator)"
+schema = 1
+roots = ["PartDefinition"]
+
+[[options]]
+name = "title"
+type = "string"
+default = ""
+description = "The README's title (the system's name if empty)"

@@ -1,0 +1,15 @@
+[package]
+name = "parts-readme"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "An example WASM generator: a README.md listing a system's parts and ports"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+architecttree-generator = { path = "../../architecttree-generator" }
+serde_json = "1"

@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://architecttree.com/sdk/generation-model.schema.json",
+  "title": "ArchitectTree generation model",
+  "description": "The model a code generator reads (docs/design/code-generators.md). schemaVersion 1. Names are the SysML names as written; generators convert them (snake_case, PascalCase, ...).",
+  "type": "object",
+  "required": ["schemaVersion", "project", "root", "elements", "connections", "relationships"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "project": {
+      "type": "object",
+      "required": ["owner", "slug", "version", "branch"],
+      "properties": {
+        "owner": {"type": "string"},
+        "slug": {"type": "string", "description": "The project's slug (a branch's is its project's)."},
+        "version": {"type": "integer", "description": "The model version the generation model was read at."},
+        "branch": {"type": ["string", "null"]}
+      }
+    },
+    "root": {
+      "type": ["string", "null"],
+      "description": "The element generation starts from; null: the whole model. elements holds only what the root reaches: what it owns, the definitions those are typed by, their generals, the interface defs of their connections, and what those own."
+    },
+    "elements": {"type": "array", "items": {"$ref": "#/$defs/element"}},
+    "connections": {"type": "array", "items": {"$ref": "#/$defs/connection"}},
+    "relationships": {
+      "type": "array",
+      "description": "The other relationships between kept elements (satisfy, verify, dependency, transitions, ...). Typings and specializations are on the elements (typeId, specializes), connections in connections.",
+      "items": {
+        "type": "object",
+        "required": ["id", "type", "source", "target", "properties"],
+        "properties": {
+          "id": {"type": "string"},
+          "type": {"type": "string", "description": "A SysML v2 metaclass name."},
+          "source": {"type": "string"},
+          "target": {"type": "string"},
+          "properties": {"type": "object"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "element": {
+      "type": "object",
+      "required": ["id", "type", "name", "qualifiedName", "owner", "doc", "typeId", "typeName", "specializes", "properties", "attributes", "ports", "parts", "metadata", "resolvedSource", "library"],
+      "properties": {
+        "id": {"type": "string"},
+        "type": {"type": "string", "description": "A SysML v2 metaclass name: PartDefinition, PartUsage, PortDefinition, ..."},
+        "name": {"type": "string"},
+        "qualifiedName": {"type": "string", "description": "Owner names and the name joined with ::."},
+        "owner": {"type": ["string", "null"]},
+        "doc": {"type": ["string", "null"]},
+        "typeId": {"type": ["string", "null"], "description": "A usage's definition."},
+        "typeName": {"type": ["string", "null"]},
+        "specializes": {"type": "array", "items": {"type": "string"}, "description": "Direct generals only."},
+        "properties": {"type": "object", "description": "Other properties as written (isAbstract, multiplicity, direction, reqId, text, ...)."},
+        "attributes": {"type": "array", "items": {"$ref": "#/$defs/attribute"}},
+        "ports": {"type": "array", "items": {"$ref": "#/$defs/port"}},
+        "parts": {"type": "array", "items": {"$ref": "#/$defs/part"}},
+        "metadata": {
+          "type": "object",
+          "description": "Metadata by name, e.g. SourceRepository {url?, path?, revision?}.",
+          "additionalProperties": {"type": "object"}
+        },
+        "resolvedSource": {
+          "type": ["object", "null"],
+          "description": "Where the element's code is, with the repository url and revision taken from its owners.",
+          "properties": {
+            "url": {"type": "string"},
+            "path": {"type": "string"},
+            "revision": {"type": "string"},
+            "link": {"type": "string"}
+          }
+        },
+        "library": {"type": ["object", "null"], "description": "Set on elements of a used library project."}
+      }
+    },
+    "feature": {
+      "type": "object",
+      "required": ["id", "name", "type", "typeId", "multiplicity", "inherited"],
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "type": {"type": ["string", "null"]},
+        "typeId": {"type": ["string", "null"]},
+        "multiplicity": {"type": "string"},
+        "inherited": {"type": "boolean", "description": "From the definition or a general, not the element itself."}
+      }
+    },
+    "attribute": {
+      "allOf": [{"$ref": "#/$defs/feature"}],
+      "required": ["value", "valueText", "direction"],
+      "properties": {
+        "value": {"description": "The value as JSON when it is a literal (number, boolean, string), else the expression's text; a redefinition's value wins over the general's."},
+        "valueText": {"type": ["string", "null"]},
+        "direction": {"enum": ["in", "out", "inout", null]}
+      }
+    },
+    "port": {
+      "allOf": [{"$ref": "#/$defs/feature"}],
+      "required": ["conjugated", "direction", "side", "features"],
+      "properties": {
+        "conjugated": {"type": "boolean"},
+        "direction": {"enum": ["in", "out", "inout", null]},
+        "side": {"enum": ["left", "right", "bottom"]},
+        "features": {
+          "type": "array",
+          "description": "The port def's directed attributes and items, as seen from this port (turned around when conjugated).",
+          "items": {
+            "type": "object",
+            "required": ["direction", "kind", "name", "type"],
+            "properties": {
+              "direction": {"enum": ["in", "out", "inout", null]},
+              "kind": {"enum": ["attribute", "item"]},
+              "name": {"type": "string"},
+              "type": {"type": ["string", "null"]},
+              "typeId": {"type": ["string", "null"], "description": "The definition it is typed by, if any."}
+            }
+          }
+        }
+      }
+    },
+    "part": {"allOf": [{"$ref": "#/$defs/feature"}]},
+    "connection": {
+      "type": "object",
+      "required": ["id", "owner", "type", "definition", "from", "to"],
+      "properties": {
+        "id": {"type": "string"},
+        "owner": {"type": "string", "description": "The definition or usage whose parts it links."},
+        "type": {"enum": ["ConnectionUsage", "InterfaceUsage", "FlowUsage"]},
+        "definition": {"type": ["string", "null"], "description": "An interface usage's interface def."},
+        "from": {"$ref": "#/$defs/end"},
+        "to": {"$ref": "#/$defs/end"}
+      }
+    },
+    "end": {
+      "type": "object",
+      "required": ["part", "partId", "port", "portId"],
+      "properties": {
+        "part": {"type": ["string", "null"]},
+        "partId": {"type": ["string", "null"]},
+        "port": {"type": ["string", "null"]},
+        "portId": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

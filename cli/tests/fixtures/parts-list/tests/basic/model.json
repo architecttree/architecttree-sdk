@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "project": {"owner": "alice", "slug": "drone", "version": 3, "branch": null},
+  "root": "sys",
+  "elements": [
+    {"id": "sys", "type": "PartDefinition", "name": "DroneSystem", "qualifiedName": "Drone::DroneSystem",
+     "owner": "pkg", "doc": null, "typeId": null, "typeName": null, "specializes": [], "properties": {},
+     "attributes": [], "ports": [], "metadata": {}, "resolvedSource": null, "library": null,
+     "parts": [{"id": "sys.motor", "name": "motor", "type": "Motor", "typeId": "motor", "multiplicity": "4", "inherited": false}]},
+    {"id": "motor", "type": "PartDefinition", "name": "Motor", "qualifiedName": "Drone::Motor",
+     "owner": "pkg", "doc": null, "typeId": null, "typeName": null, "specializes": [], "properties": {},
+     "attributes": [], "ports": [], "parts": [], "metadata": {}, "resolvedSource": null, "library": null}
+  ],
+  "connections": [],
+  "relationships": []
+}

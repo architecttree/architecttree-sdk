@@ -1,0 +1,31 @@
+// The interface of WASM generators (docs/design/code-generators.md
+// 「2. WASM の生成器」). A generator is a WebAssembly component exporting
+// this world. ArchitectTree's server never runs it: the browser (jco, in a
+// sandbox) and the CLI `architecttree-gen` (wasmtime) do, with a minimal
+// WASI (no files, no network, no environment).
+package architecttree:generator@0.1.0;
+
+interface types {
+  /// `always`: made again on every generation; `once`: written only when
+  /// the file is not there yet (your own code).
+  enum file-mode { always, once }
+  enum severity { error, warning, info }
+  /// A file to write, by its path from the output folder (`/`-separated,
+  /// relative, no `..`).
+  record file { path: string, content: list<u8>, mode: file-mode }
+  /// A message about the model; `element` is an element's id.
+  record diagnostic { severity: severity, element: option<string>, message: string }
+  record output { files: list<file>, diagnostics: list<diagnostic> }
+}
+
+world generator {
+  use types.{output};
+  /// The generator's definition (name, version, options, roots) as JSON,
+  /// the same as its architecttree-generator.toml: `architecttree-gen test`
+  /// checks that they agree.
+  export describe: func() -> string;
+  /// `model`: the generation model as JSON (sdk/generation-model.schema.json);
+  /// `options`: the values given, as a JSON object. Err: the generation
+  /// failed (the message says why).
+  export generate: func(model: string, options: string) -> result<output, string>;
+}

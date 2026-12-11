@@ -1,0 +1,3 @@
+{{ options.comment }} {{ root.qualifiedName }}
+{% for p in root.parts %}{{ p.name }} : {{ p.type }}
+{% endfor %}
