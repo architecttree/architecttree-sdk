@@ -5,8 +5,7 @@
 use architecttree_gen::{Mode, run_component, write_into};
 use serde_json::json;
 
-const COMPONENT: &[u8] =
-    include_bytes!("fixtures/parts-readme.wasm");
+const COMPONENT: &[u8] = include_bytes!("fixtures/parts-readme.wasm");
 
 fn model() -> String {
     let element = |id: &str, ty: &str, name: &str, extra: serde_json::Value| {

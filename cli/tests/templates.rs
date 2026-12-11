@@ -116,8 +116,7 @@ fn the_pack_tests_compare_with_the_snapshots() {
 
 #[test]
 fn a_wasm_component_must_describe_itself_as_its_manifest_does() {
-    let fixtures =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let component = std::fs::read(fixtures.join("parts-readme.wasm")).unwrap();
     let manifest = std::fs::read_to_string(fixtures.join("parts-readme.toml")).unwrap();
     check_describe(&component, &manifest).unwrap();
