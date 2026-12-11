@@ -1,5 +1,5 @@
 //! `architecttree-link`: connects the ArchitectTree editor in a browser to
-//! the ROS 2 system running on this machine (docs/design/live-simulation.md
+//! the ROS 2 and OpenRTM-aist systems running on this machine (docs/design/live-simulation.md
 //! of ArchitectTree, phase 20).
 //!
 //! The browser cannot speak DDS, so this agent does, with rustorb-dds, and
@@ -16,4 +16,5 @@ pub mod json;
 pub mod params;
 pub mod protocol;
 pub mod ros2;
+pub mod rtm;
 pub mod server;

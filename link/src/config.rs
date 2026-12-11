@@ -26,6 +26,11 @@ pub struct FileConfig {
     pub write_topics: Vec<String>,
     /// Folders with `.msg` and `.srv` files besides `AMENT_PREFIX_PATH`.
     pub msg_dirs: Vec<PathBuf>,
+    /// The OpenRTM-aist naming service (`host:port`); none: no OpenRTM.
+    pub naming: Option<String>,
+    /// Where the components can reach the agent's in ports (else
+    /// 127.0.0.1).
+    pub rtm_host: Option<String>,
 }
 
 /// The agent's folder: `$XDG_CONFIG_HOME/architecttree-link`,

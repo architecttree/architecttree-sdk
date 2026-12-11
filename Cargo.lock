@@ -157,8 +157,10 @@ dependencies = [
  "futures-util",
  "jsonschema",
  "rand 0.9.5",
+ "rustorb-core",
  "rustorb-dds",
  "rustorb-dds-ros2",
+ "rustorb-naming",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2010,6 +2012,7 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -2044,12 +2047,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "073477d128bee3de276cfaf801082b0dd70c86cb3a6743df5fbe96608213c907"
 
 [[package]]
+name = "rustorb-cdr"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9b51fe624421f3826568adc65752f50c777632cdf7214f211c68360031d33b8"
+
+[[package]]
+name = "rustorb-core"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa0a24c37a74bf4e8a258740a06db0977eed03c7358c776468920eb16830b6b5"
+dependencies = [
+ "libc",
+ "rustls",
+ "rustorb-cdr 0.9.1",
+ "rustorb-giop",
+ "socket2",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rustorb-dds"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68ec296d7d3c76ade488f4669aff0dc1fe91335808b2fa15b9db2e535ef339ab"
 dependencies = [
- "rustorb-cdr",
+ "rustorb-cdr 0.8.2",
  "rustorb-rtps",
  "rustorb-typesupport",
  "rustorb-xtypes",
@@ -2067,6 +2092,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustorb-giop"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a97a1240439a53c29de2b39015959b9a349e77a3b74a2758861a2f260e5b7cb0"
+dependencies = [
+ "rustorb-cdr 0.9.1",
+]
+
+[[package]]
+name = "rustorb-naming"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9412f1a3e26deb14cecefb6f6168f9a594569aebed26894e293a3b18f634ed98"
+dependencies = [
+ "rustorb-core",
+]
+
+[[package]]
 name = "rustorb-rtps"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2074,7 +2117,7 @@ checksum = "e0bc96dc9778e5c1ccc8645f5112eb151365e49c58a82a3ffe858eb7fde97d9e"
 dependencies = [
  "libc",
  "memmap2",
- "rustorb-cdr",
+ "rustorb-cdr 0.8.2",
  "rustorb-typesupport",
  "rustorb-xtypes",
  "socket2",
@@ -2086,7 +2129,7 @@ version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d79ddbd3790d290f8cba79a16f9ca04f8d7996bbbe7fac5541e2ade050e690fb"
 dependencies = [
- "rustorb-cdr",
+ "rustorb-cdr 0.8.2",
 ]
 
 [[package]]
@@ -2095,7 +2138,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd8d2faaecbf8a8d82a4bc73663d643f3d17a723c6e7129226405eec1274859"
 dependencies = [
- "rustorb-cdr",
+ "rustorb-cdr 0.8.2",
  "rustorb-typesupport",
 ]
 

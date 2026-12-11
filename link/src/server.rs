@@ -19,10 +19,11 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::auth::{Pairing, TokenStore, host_allowed, origin_allowed};
-use crate::backend::{LinkError, READ_ONLY_SERVICES, Received, Ros2, Subscription};
+use crate::backend::{LinkError, READ_ONLY_SERVICES, Received, Ros2, Rtm, Subscription};
 use crate::params;
 use crate::protocol::{
-    AgentMessage, ClientMessage, Endpoint, ErrorCode, PROTOCOL, ROS2_SERVICE, ROS2_TOPIC, Summary,
+    AgentMessage, ClientMessage, Endpoint, ErrorCode, PROTOCOL, ROS2_SERVICE, ROS2_TOPIC, RTM_PORT,
+    RtmGraph, Summary,
 };
 
 /// Samples per second when the browser does not say.
@@ -33,6 +34,9 @@ pub const DEFAULT_TIMEOUT: f64 = 5.0;
 pub const MAX_TIMEOUT: f64 = 60.0;
 /// How long the graph is let settle before it is sent again.
 const GRAPH_SETTLE: Duration = Duration::from_millis(300);
+/// How often the OpenRTM-aist components are looked at again (CORBA does
+/// not tell when they change).
+const RTM_POLL: Duration = Duration::from_secs(2);
 
 /// Shows a new pairing code (origin, code).
 pub type ShowCode = Box<dyn Fn(&str, &str) + Send + Sync>;
@@ -56,6 +60,8 @@ pub struct Agent {
     pub settings: Settings,
     /// ROS 2.
     pub ros2: Arc<dyn Ros2>,
+    /// OpenRTM-aist, when the agent was given a naming service.
+    pub rtm: Option<Arc<dyn Rtm>>,
     /// The pairing code in force.
     pub pairing: Pairing,
     /// The tokens given.
@@ -270,7 +276,11 @@ impl Session {
                 .send(AgentMessage::Hello {
                     agent: env!("CARGO_PKG_VERSION").to_string(),
                     protocol: PROTOCOL,
-                    backends: vec!["ros2".to_string()],
+                    backends: if self.agent.rtm.is_some() {
+                        vec!["ros2".to_string(), "openrtm".to_string()]
+                    } else {
+                        vec!["ros2".to_string()]
+                    },
                     write: s.allow_write || !s.write_topics.is_empty(),
                     write_topics: if s.allow_write {
                         Vec::new()
@@ -317,22 +327,45 @@ impl Session {
 
     async fn graph(&mut self) {
         let ros2 = self.agent.ros2.clone();
-        match blocking(move || ros2.graph()).await {
-            Ok(ros2) => self.send(AgentMessage::Graph { ros2 }).await,
+        let ros2 = match blocking(move || ros2.graph()).await {
+            Ok(g) => g,
             Err(e) => return self.fail(None, e).await,
+        };
+        let (openrtm, failed) = rtm_graph(&self.agent.rtm).await;
+        if let Some(e) = failed {
+            self.fail(None, e).await;
         }
+        let mut last_rtm = openrtm.clone();
+        self.send(AgentMessage::Graph { ros2, openrtm }).await;
         if self.graph_watch.is_none() {
             let ros2 = self.agent.ros2.clone();
+            let rtm = self.agent.rtm.clone();
             let out = self.out.clone();
             let mut changes = ros2.graph_changes();
             changes.borrow_and_update();
             self.graph_watch = Some(tokio::spawn(async move {
-                while changes.changed().await.is_ok() {
-                    tokio::time::sleep(GRAPH_SETTLE).await;
-                    changes.borrow_and_update();
+                let mut poll = tokio::time::interval(RTM_POLL);
+                poll.tick().await;
+                loop {
+                    let ros2_changed = tokio::select! {
+                        r = changes.changed() => {
+                            if r.is_err() {
+                                break;
+                            }
+                            tokio::time::sleep(GRAPH_SETTLE).await;
+                            changes.borrow_and_update();
+                            true
+                        }
+                        _ = poll.tick(), if rtm.is_some() => false,
+                    };
+                    let (openrtm, _) = rtm_graph(&rtm).await;
+                    if !ros2_changed && openrtm == last_rtm {
+                        continue;
+                    }
+                    last_rtm = openrtm.clone();
                     let r = ros2.clone();
                     let m = match blocking(move || r.graph()).await {
-                        Ok(ros2) => AgentMessage::Graph { ros2 },
+                        Ok(ros2) => AgentMessage::Graph { ros2, openrtm },
                         Err(e) => AgentMessage::error(None, e.code, e.message),
                     };
                     if out.send(m).await.is_err() {
@@ -341,6 +374,16 @@ impl Session {
                 }
             }));
         }
+    }
+
+    fn rtm(&self, id: Option<u64>) -> Result<Arc<dyn Rtm>, AgentMessage> {
+        self.agent.rtm.clone().ok_or_else(|| {
+            AgentMessage::error(
+                id,
+                ErrorCode::UnsupportedEndpoint,
+                "OpenRTM-aist is off: start the agent with --naming host:port",
+            )
+        })
     }
 
     fn check_kind(id: Option<u64>, endpoint: &Endpoint, kind: &str) -> Result<(), AgentMessage> {
@@ -376,9 +419,17 @@ impl Session {
         max_rate: Option<f64>,
         summary: Option<bool>,
     ) {
-        if let Err(m) = Self::check_kind(Some(id), &endpoint, ROS2_TOPIC) {
-            return self.send(m).await;
-        }
+        let rtm = if endpoint.kind == RTM_PORT {
+            match self.rtm(Some(id)) {
+                Ok(r) => Some(r),
+                Err(m) => return self.send(m).await,
+            }
+        } else {
+            if let Err(m) = Self::check_kind(Some(id), &endpoint, ROS2_TOPIC) {
+                return self.send(m).await;
+            }
+            None
+        };
         if self
             .subscriptions
             .get(&id)
@@ -403,13 +454,15 @@ impl Session {
                 .await;
         }
         let ros2 = self.agent.ros2.clone();
-        let sub =
-            match blocking(move || ros2.subscribe(&endpoint.name, endpoint.ty.as_deref(), summary))
-                .await
-            {
-                Ok(s) => s,
-                Err(e) => return self.fail(Some(id), e).await,
-            };
+        let sub = match blocking(move || match rtm {
+            Some(rtm) => rtm.subscribe(&endpoint.name, summary),
+            None => ros2.subscribe(&endpoint.name, endpoint.ty.as_deref(), summary),
+        })
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => return self.fail(Some(id), e).await,
+        };
         self.send(AgentMessage::Subscribed {
             id,
             ty: sub.ty.clone(),
@@ -422,13 +475,27 @@ impl Session {
     }
 
     async fn publish(&mut self, id: Option<u64>, endpoint: Endpoint, value: Json) {
-        if let Err(m) = Self::check_kind(id, &endpoint, ROS2_TOPIC)
-            .and_then(|_| self.check_write(id, &endpoint.name))
+        let rtm = if endpoint.kind == RTM_PORT {
+            match self.rtm(id) {
+                Ok(r) => Some(r),
+                Err(m) => return self.send(m).await,
+            }
+        } else {
+            None
+        };
+        let kind = if rtm.is_some() { RTM_PORT } else { ROS2_TOPIC };
+        if let Err(m) =
+            Self::check_kind(id, &endpoint, kind).and_then(|_| self.check_write(id, &endpoint.name))
         {
             return self.send(m).await;
         }
         let ros2 = self.agent.ros2.clone();
-        match blocking(move || ros2.publish(&endpoint.name, endpoint.ty.as_deref(), &value)).await {
+        match blocking(move || match rtm {
+            Some(rtm) => rtm.publish(&endpoint.name, &value),
+            None => ros2.publish(&endpoint.name, endpoint.ty.as_deref(), &value),
+        })
+        .await
+        {
             Ok(()) => {
                 if let Some(id) = id {
                     self.send(AgentMessage::Published { id }).await;
@@ -491,6 +558,9 @@ impl Session {
         get: Option<Vec<String>>,
         set: Option<std::collections::BTreeMap<String, Json>>,
     ) {
+        if node.ends_with(".rtc") {
+            return self.configuration(id, node, get, set).await;
+        }
         let (service, ty, request, names) = match (get, set) {
             (Some(names), None) => (
                 format!("{node}/get_parameters"),
@@ -550,6 +620,60 @@ impl Session {
             };
             let _ = out.send(m).await;
         });
+    }
+}
+
+impl Session {
+    /// `param` for an RT component: its active configuration set.
+    async fn configuration(
+        &mut self,
+        id: u64,
+        component: String,
+        get: Option<Vec<String>>,
+        set: Option<std::collections::BTreeMap<String, Json>>,
+    ) {
+        let rtm = match self.rtm(Some(id)) {
+            Ok(r) => r,
+            Err(m) => return self.send(m).await,
+        };
+        let m = match (get, set) {
+            (Some(names), None) => match blocking(move || rtm.get_config(&component, &names)).await
+            {
+                Ok(values) => AgentMessage::Params {
+                    id,
+                    values: Some(values),
+                    results: None,
+                },
+                Err(e) => AgentMessage::error(Some(id), e.code, e.message),
+            },
+            (None, Some(values)) => {
+                if let Err(m) = self.check_write(Some(id), &component) {
+                    return self.send(m).await;
+                }
+                match blocking(move || rtm.set_config(&component, &values)).await {
+                    Ok(results) => AgentMessage::Params {
+                        id,
+                        values: None,
+                        results: Some(results),
+                    },
+                    Err(e) => AgentMessage::error(Some(id), e.code, e.message),
+                }
+            }
+            _ => AgentMessage::error(Some(id), ErrorCode::BadRequest, "give either get or set"),
+        };
+        self.send(m).await;
+    }
+}
+
+/// The OpenRTM-aist side's graph, if the agent has one; an empty one
+/// and the reason when the naming service cannot be read.
+async fn rtm_graph(rtm: &Option<Arc<dyn Rtm>>) -> (Option<RtmGraph>, Option<LinkError>) {
+    let Some(rtm) = rtm.clone() else {
+        return (None, None);
+    };
+    match blocking(move || rtm.graph()).await {
+        Ok(g) => (Some(g), None),
+        Err(e) => (Some(RtmGraph::default()), Some(e)),
     }
 }
 

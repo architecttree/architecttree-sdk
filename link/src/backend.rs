@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value as Json;
 use tokio::sync::{mpsc, watch};
 
-use crate::protocol::{ErrorCode, Ros2Graph};
+use crate::protocol::{ErrorCode, Ros2Graph, RtmGraph};
 
 /// Types whose samples are summaries unless the browser asks otherwise.
 pub const LARGE_TYPES: &[&str] = &[
@@ -113,4 +113,33 @@ pub trait Ros2: Send + Sync + 'static {
         request: &Json,
         timeout: Duration,
     ) -> Result<Json, LinkError>;
+}
+
+/// The OpenRTM-aist side of the agent. Ports are named
+/// `component path:port name`; components by their path in the naming
+/// service.
+pub trait Rtm: Send + Sync + 'static {
+    /// The components as they are now.
+    fn graph(&self) -> Result<RtmGraph, LinkError>;
+
+    /// The data an out port writes, through a connector of the agent's.
+    fn subscribe(&self, port: &str, summary: Option<bool>) -> Result<Subscription, LinkError>;
+
+    /// Writes `value` to an in port.
+    fn publish(&self, port: &str, value: &Json) -> Result<(), LinkError>;
+
+    /// Parameters of the active configuration set.
+    fn get_config(
+        &self,
+        component: &str,
+        names: &[String],
+    ) -> Result<BTreeMap<String, Json>, LinkError>;
+
+    /// Sets parameters of the active configuration set: by name, `None`
+    /// when set, else why not.
+    fn set_config(
+        &self,
+        component: &str,
+        values: &BTreeMap<String, Json>,
+    ) -> Result<BTreeMap<String, Option<String>>, LinkError>;
 }

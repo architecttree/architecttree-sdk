@@ -16,6 +16,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 rand = "0.9"
 rustorb-dds = "0.5.0"
 rustorb-dds-ros2 = "0.5.0"
+rustorb-core = "0.9.1"
+rustorb-naming = "0.9.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10"

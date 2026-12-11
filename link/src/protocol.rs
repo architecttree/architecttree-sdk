@@ -26,6 +26,8 @@ pub struct Endpoint {
 pub const ROS2_TOPIC: &str = "ros2.topic";
 /// A ROS 2 service.
 pub const ROS2_SERVICE: &str = "ros2.service";
+/// An OpenRTM-aist data port: `component path:port name`.
+pub const RTM_PORT: &str = "rtm.port";
 
 /// A message from the browser.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -141,6 +143,10 @@ pub enum AgentMessage {
     Graph {
         /// The ROS 2 graph.
         ros2: Ros2Graph,
+        /// The OpenRTM-aist components, when the agent has a naming
+        /// service.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        openrtm: Option<RtmGraph>,
     },
     /// A subscription is made.
     Subscribed {
@@ -291,6 +297,43 @@ pub struct Ros2Topic {
     pub publishers: usize,
     /// How many readers.
     pub subscribers: usize,
+}
+
+/// The OpenRTM-aist components in the naming service.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct RtmGraph {
+    /// By path.
+    pub components: Vec<RtmComponent>,
+}
+
+/// An RT component.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct RtmComponent {
+    /// Where it is in the naming service: `host.host_cxt/Name0.rtc`.
+    pub path: String,
+    /// Its instance name (`Name0`).
+    pub name: String,
+    /// Its type name (`Name`).
+    #[serde(rename = "typeName")]
+    pub type_name: String,
+    /// `CREATED`, `INACTIVE`, `ACTIVE` or `ERROR`.
+    pub state: String,
+    /// Its ports.
+    pub ports: Vec<RtmPort>,
+    /// The active configuration set.
+    pub configuration: BTreeMap<String, String>,
+}
+
+/// A port of an RT component.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct RtmPort {
+    /// `Name0.out`.
+    pub name: String,
+    /// `DataOutPort`, `DataInPort` or `CorbaPort`.
+    pub kind: String,
+    /// The data type of a data port (`IDL:RTC/TimedLong:1.0`).
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
 }
 
 impl AgentMessage {

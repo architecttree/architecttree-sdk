@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use architecttree_link::auth::{DEFAULT_ORIGINS, Pairing, TokenStore};
+use architecttree_link::backend::Rtm;
 use architecttree_link::config::{self, DEFAULT_PORT, FileConfig};
 use architecttree_link::ros2::DdsRos2;
+use architecttree_link::rtm::CorbaRtm;
 use architecttree_link::server::{Agent, Settings, router};
 use clap::{Parser, Subcommand};
 
@@ -39,6 +41,14 @@ struct Cli {
     /// (repeatable).
     #[arg(long = "msg-dir", value_name = "DIR")]
     msg_dirs: Vec<PathBuf>,
+    /// The OpenRTM-aist naming service, such as localhost:2809 (OpenRTM is
+    /// off without it).
+    #[arg(long, value_name = "HOST:PORT")]
+    naming: Option<String>,
+    /// The address OpenRTM-aist components reach the agent at, when they
+    /// run on another machine [default: 127.0.0.1].
+    #[arg(long, value_name = "HOST")]
+    rtm_host: Option<String>,
     /// The settings file [default: ~/.config/architecttree-link/config.toml].
     #[arg(long)]
     config: Option<PathBuf>,
@@ -116,6 +126,22 @@ fn main() -> anyhow::Result<()> {
     msg_dirs.extend(file.msg_dirs.iter().cloned());
 
     let ros2 = DdsRos2::new(domain, &msg_dirs).context("joining ROS 2 (DDS)")?;
+    let naming = cli.naming.clone().or(file.naming.clone());
+    let rtm: Option<Arc<dyn Rtm>> = match &naming {
+        Some(n) => {
+            let host = cli
+                .rtm_host
+                .clone()
+                .or(file.rtm_host.clone())
+                .unwrap_or_else(|| "127.0.0.1".into());
+            Some(Arc::new(
+                CorbaRtm::new(n, &host)
+                    .map_err(|e| anyhow::anyhow!("{e}"))
+                    .context("starting the CORBA side for OpenRTM-aist")?,
+            ))
+        }
+        None => None,
+    };
     let agent = Arc::new(Agent {
         settings: Settings {
             port,
@@ -124,6 +150,7 @@ fn main() -> anyhow::Result<()> {
             write_topics: write_topics.clone(),
         },
         ros2: Arc::new(ros2),
+        rtm,
         pairing: Pairing::default(),
         tokens: TokenStore::open(tokens_path()?)?,
         show_code: Box::new(|origin, code| {
@@ -148,8 +175,12 @@ fn main() -> anyhow::Result<()> {
             format!("may write to {} only", write_topics.join(", "))
         };
         eprintln!(
-            "architecttree-link {} on ws://127.0.0.1:{port} (ROS 2 domain {domain}, {access}).",
-            env!("CARGO_PKG_VERSION")
+            "architecttree-link {} on ws://127.0.0.1:{port} (ROS 2 domain {domain}{}, {access}).",
+            env!("CARGO_PKG_VERSION"),
+            naming
+                .as_deref()
+                .map(|n| format!(", OpenRTM naming {n}"))
+                .unwrap_or_default()
         );
         eprintln!("Connect from the editor of ArchitectTree. Ctrl-C to stop.");
         axum::serve(listener, router(agent))

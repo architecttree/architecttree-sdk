@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use architecttree_link::auth::{Pairing, TokenStore};
-use architecttree_link::backend::{LinkError, Received, Ros2, Subscription};
-use architecttree_link::protocol::{ErrorCode, Ros2Graph, Ros2Node, TopicRef};
+use architecttree_link::backend::{LinkError, Received, Ros2, Rtm, Subscription};
+use architecttree_link::protocol::{
+    ErrorCode, Ros2Graph, Ros2Node, RtmComponent, RtmGraph, RtmPort, TopicRef,
+};
 use architecttree_link::server::{Agent, Settings, serve};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value as Json, json};
@@ -122,9 +124,92 @@ impl Ros2 for FakeRos2 {
     }
 }
 
+/// An OpenRTM-aist of one component `Talker0` with an out port and an in
+/// port and one parameter.
+#[derive(Default)]
+struct FakeRtm {
+    published: Mutex<Vec<(String, Json)>>,
+    feeds: Mutex<Vec<mpsc::Sender<Received>>>,
+    config: Mutex<BTreeMap<String, Json>>,
+}
+
+const TALKER: &str = "localhost.host_cxt/Talker0.rtc";
+
+impl Rtm for FakeRtm {
+    fn graph(&self) -> Result<RtmGraph, LinkError> {
+        Ok(RtmGraph {
+            components: vec![RtmComponent {
+                path: TALKER.into(),
+                name: "Talker0".into(),
+                type_name: "Talker".into(),
+                state: "ACTIVE".into(),
+                ports: vec![
+                    RtmPort {
+                        name: "Talker0.out".into(),
+                        kind: "DataOutPort".into(),
+                        ty: Some("IDL:RTC/TimedLong:1.0".into()),
+                    },
+                    RtmPort {
+                        name: "Talker0.in".into(),
+                        kind: "DataInPort".into(),
+                        ty: Some("IDL:RTC/TimedLong:1.0".into()),
+                    },
+                ],
+                configuration: [("gain".to_string(), "2".to_string())].into(),
+            }],
+        })
+    }
+
+    fn subscribe(&self, port: &str, _summary: Option<bool>) -> Result<Subscription, LinkError> {
+        if port != format!("{TALKER}:Talker0.out") {
+            return Err(LinkError::new(
+                ErrorCode::NotFound,
+                format!("no port {port}"),
+            ));
+        }
+        let (tx, rx) = mpsc::channel(10);
+        self.feeds.lock().unwrap().push(tx);
+        Ok(Subscription {
+            ty: "IDL:RTC/TimedLong:1.0".into(),
+            samples: rx,
+            guard: Box::new(()),
+        })
+    }
+
+    fn publish(&self, port: &str, value: &Json) -> Result<(), LinkError> {
+        self.published
+            .lock()
+            .unwrap()
+            .push((port.into(), value.clone()));
+        Ok(())
+    }
+
+    fn get_config(
+        &self,
+        _component: &str,
+        names: &[String],
+    ) -> Result<BTreeMap<String, Json>, LinkError> {
+        let c = self.config.lock().unwrap();
+        Ok(names
+            .iter()
+            .map(|n| (n.clone(), c.get(n).cloned().unwrap_or(json!("2"))))
+            .collect())
+    }
+
+    fn set_config(
+        &self,
+        _component: &str,
+        values: &BTreeMap<String, Json>,
+    ) -> Result<BTreeMap<String, Option<String>>, LinkError> {
+        self.config.lock().unwrap().extend(values.clone());
+        Ok(values.keys().map(|k| (k.clone(), None)).collect())
+    }
+}
+
 struct Running {
     port: u16,
     ros2: Arc<FakeRos2>,
+    rtm: Arc<FakeRtm>,
     codes: Arc<Mutex<Vec<(String, String)>>>,
     schema: Arc<jsonschema::Validator>,
 }
@@ -140,6 +225,11 @@ fn schema() -> jsonschema::Validator {
 }
 
 async fn start(allow_write: bool, write_topics: &[&str]) -> Running {
+    start_with(allow_write, write_topics, false).await
+}
+
+async fn start_with(allow_write: bool, write_topics: &[&str], openrtm: bool) -> Running {
+    let rtm = Arc::new(FakeRtm::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let ros2 = Arc::new(FakeRos2::default());
@@ -156,6 +246,7 @@ async fn start(allow_write: bool, write_topics: &[&str]) -> Running {
             write_topics: write_topics.iter().map(|s| s.to_string()).collect(),
         },
         ros2: ros2.clone(),
+        rtm: openrtm.then(|| rtm.clone() as Arc<dyn Rtm>),
         pairing: Pairing::default(),
         tokens: TokenStore::in_memory(),
         show_code: Box::new(move |origin, code| {
@@ -166,6 +257,7 @@ async fn start(allow_write: bool, write_topics: &[&str]) -> Running {
     Running {
         port,
         ros2,
+        rtm,
         codes,
         schema: Arc::new(schema()),
     }
@@ -588,4 +680,100 @@ async fn sends_every_sample_with_max_rate_zero_and_summaries() {
         .ask(json!({"op": "subscribe", "id": 1, "endpoint": {"kind": "ros2.topic", "name": "/chatter"}}))
         .await;
     assert_eq!(m["code"], "bad_request", "the id is in use");
+}
+
+#[tokio::test]
+async fn speaks_openrtm_when_given_a_naming_service() {
+    let r = start_with(false, &[], true).await;
+    let mut c = connect_raw(r.port, Some(ORIGIN), None).await.unwrap();
+    c.schema = r.schema.clone();
+    c.ask(json!({"op": "hello", "protocol": 1})).await;
+    let code = r.codes.lock().unwrap().last().unwrap().1.clone();
+    let token = c.ask(json!({"op": "pair", "code": code})).await["token"].clone();
+    let hello = c
+        .ask(json!({"op": "hello", "protocol": 1, "token": token}))
+        .await;
+    assert_eq!(hello["backends"], json!(["ros2", "openrtm"]));
+
+    let g = c.ask(json!({"op": "graph"})).await;
+    assert_eq!(g["openrtm"]["components"][0]["path"], TALKER);
+    assert_eq!(g["openrtm"]["components"][0]["state"], "ACTIVE");
+    assert_eq!(
+        g["openrtm"]["components"][0]["ports"][0],
+        json!({"name": "Talker0.out", "kind": "DataOutPort", "type": "IDL:RTC/TimedLong:1.0"})
+    );
+
+    let out = json!({"kind": "rtm.port", "name": format!("{TALKER}:Talker0.out")});
+    let m = c
+        .ask(json!({"op": "subscribe", "id": 1, "endpoint": out, "maxRate": 0}))
+        .await;
+    assert_eq!(
+        m,
+        json!({"op": "subscribed", "id": 1, "type": "IDL:RTC/TimedLong:1.0"})
+    );
+    let feed = r.rtm.feeds.lock().unwrap().last().unwrap().clone();
+    feed.send(Received {
+        at: SystemTime::now(),
+        value: Some(json!({"tm": {"sec": 1, "nsec": 0}, "data": 42})),
+        size: 12,
+    })
+    .await
+    .unwrap();
+    let m = c.recv().await;
+    assert_eq!(
+        (m["op"].clone(), m["value"]["data"].clone()),
+        (json!("sample"), json!(42))
+    );
+
+    // Writing needs write access, as for ROS 2.
+    let inp = json!({"kind": "rtm.port", "name": format!("{TALKER}:Talker0.in")});
+    let m = c
+        .ask(json!({"op": "publish", "id": 2, "endpoint": inp, "value": {"data": 1}}))
+        .await;
+    assert_eq!(m["code"], "write_not_allowed");
+    let m = c
+        .ask(json!({"op": "param", "id": 3, "node": TALKER, "set": {"gain": "3"}}))
+        .await;
+    assert_eq!(m["code"], "write_not_allowed");
+    // The configuration is read with param.
+    let m = c
+        .ask(json!({"op": "param", "id": 4, "node": TALKER, "get": ["gain"]}))
+        .await;
+    assert_eq!(m, json!({"op": "params", "id": 4, "values": {"gain": "2"}}));
+    assert!(r.rtm.published.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn writes_to_openrtm_with_allow_write() {
+    let r = start_with(true, &[], true).await;
+    let (mut c, _) = paired(&r).await;
+    let inp = json!({"kind": "rtm.port", "name": format!("{TALKER}:Talker0.in")});
+    let m = c
+        .ask(json!({"op": "publish", "id": 2, "endpoint": inp, "value": {"data": 1}}))
+        .await;
+    assert_eq!(m, json!({"op": "published", "id": 2}));
+    assert_eq!(
+        r.rtm.published.lock().unwrap().clone(),
+        vec![(format!("{TALKER}:Talker0.in"), json!({"data": 1}))]
+    );
+    let m = c
+        .ask(json!({"op": "param", "id": 3, "node": TALKER, "set": {"gain": "3"}}))
+        .await;
+    assert_eq!(
+        m,
+        json!({"op": "params", "id": 3, "results": {"gain": null}})
+    );
+}
+
+#[tokio::test]
+async fn says_openrtm_is_off_without_a_naming_service() {
+    let r = start(true, &[]).await;
+    let (mut c, _) = paired(&r).await;
+    let g = c.ask(json!({"op": "graph"})).await;
+    assert!(g.get("openrtm").is_none());
+    let out = json!({"kind": "rtm.port", "name": format!("{TALKER}:Talker0.out")});
+    let m = c
+        .ask(json!({"op": "subscribe", "id": 1, "endpoint": out}))
+        .await;
+    assert_eq!(m["code"], "unsupported_endpoint");
 }

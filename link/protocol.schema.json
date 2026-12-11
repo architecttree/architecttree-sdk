@@ -4,21 +4,34 @@
   "title": "architecttree-link/1",
   "description": "The messages between the ArchitectTree editor (a browser) and the agent architecttree-link, over a WebSocket on ws://127.0.0.1:7447: one JSON object per message, told apart by op. The browser sends hello first; without a valid token the agent answers pair_required and shows a six-digit code in its terminal, which the browser sends with pair. Values of messages are JSON: a struct is an object, an array or sequence an array, an integer beyond 2^53 a string, a float that is not finite \"NaN\", \"Infinity\" or \"-Infinity\". Fields a published value leaves out take their defaults.",
   "oneOf": [
-    { "$ref": "#/$defs/clientMessage" },
-    { "$ref": "#/$defs/agentMessage" }
+    {
+      "$ref": "#/$defs/clientMessage"
+    },
+    {
+      "$ref": "#/$defs/agentMessage"
+    }
   ],
   "$defs": {
-    "id": { "type": "integer", "minimum": 0 },
+    "id": {
+      "type": "integer",
+      "minimum": 0
+    },
     "endpoint": {
       "type": "object",
-      "required": ["kind", "name"],
+      "required": [
+        "kind",
+        "name"
+      ],
       "additionalProperties": false,
       "properties": {
         "kind": {
-          "description": "ros2.topic and ros2.service now; rtm.dataport, rtm.serviceport and rtm.config with OpenRTM-aist.",
+          "description": "ros2.topic, ros2.service, or rtm.port (an OpenRTM-aist data port, named component path:port name, with --naming).",
           "type": "string"
         },
-        "name": { "description": "The fully qualified name: /scan.", "type": "string" },
+        "name": {
+          "description": "The fully qualified name: /scan.",
+          "type": "string"
+        },
         "type": {
           "description": "pkg/msg/Name or pkg/srv/Name. Left out: the type the running system uses.",
           "type": "string"
@@ -30,48 +43,92 @@
       "oneOf": [
         {
           "type": "object",
-          "required": ["op", "protocol"],
+          "required": [
+            "op",
+            "protocol"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "hello" },
-            "protocol": { "const": 1 },
-            "token": { "description": "From an earlier pairing.", "type": "string" }
+            "op": {
+              "const": "hello"
+            },
+            "protocol": {
+              "const": 1
+            },
+            "token": {
+              "description": "From an earlier pairing.",
+              "type": "string"
+            }
           }
         },
         {
           "type": "object",
-          "required": ["op", "code"],
+          "required": [
+            "op",
+            "code"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "pair" },
-            "code": { "type": "string", "pattern": "^[0-9]{6}$" }
+            "op": {
+              "const": "pair"
+            },
+            "code": {
+              "type": "string",
+              "pattern": "^[0-9]{6}$"
+            }
           }
         },
         {
           "description": "The graph now; afterwards the agent sends it again whenever it changes.",
           "type": "object",
-          "required": ["op"],
+          "required": [
+            "op"
+          ],
           "additionalProperties": false,
-          "properties": { "op": { "const": "graph" } }
+          "properties": {
+            "op": {
+              "const": "graph"
+            }
+          }
         },
         {
           "description": "Definitions of types from the model (.msg and .srv texts by name) for types the machine does not have. No answer.",
           "type": "object",
-          "required": ["op", "definitions"],
+          "required": [
+            "op",
+            "definitions"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "types" },
-            "definitions": { "type": "object", "additionalProperties": { "type": "string" } }
+            "op": {
+              "const": "types"
+            },
+            "definitions": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
           }
         },
         {
           "type": "object",
-          "required": ["op", "id", "endpoint"],
+          "required": [
+            "op",
+            "id",
+            "endpoint"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "subscribe" },
-            "id": { "$ref": "#/$defs/id" },
-            "endpoint": { "$ref": "#/$defs/endpoint" },
+            "op": {
+              "const": "subscribe"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "endpoint": {
+              "$ref": "#/$defs/endpoint"
+            },
             "maxRate": {
               "description": "Samples per second at most, the latest kept (default 10). 0: every sample.",
               "type": "number",
@@ -85,80 +142,190 @@
         },
         {
           "type": "object",
-          "required": ["op", "id"],
+          "required": [
+            "op",
+            "id"
+          ],
           "additionalProperties": false,
-          "properties": { "op": { "const": "unsubscribe" }, "id": { "$ref": "#/$defs/id" } }
+          "properties": {
+            "op": {
+              "const": "unsubscribe"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            }
+          }
         },
         {
           "description": "Needs write access. With an id, the agent answers published.",
           "type": "object",
-          "required": ["op", "endpoint", "value"],
+          "required": [
+            "op",
+            "endpoint",
+            "value"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "publish" },
-            "id": { "$ref": "#/$defs/id" },
-            "endpoint": { "$ref": "#/$defs/endpoint" },
-            "value": { "type": "object" }
+            "op": {
+              "const": "publish"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "endpoint": {
+              "$ref": "#/$defs/endpoint"
+            },
+            "value": {
+              "type": "object"
+            }
           }
         },
         {
           "description": "Calls a service. Needs write access, except for service types that only read (lifecycle_msgs/srv/GetState and the like) when the type is given.",
           "type": "object",
-          "required": ["op", "id", "endpoint"],
+          "required": [
+            "op",
+            "id",
+            "endpoint"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "call" },
-            "id": { "$ref": "#/$defs/id" },
-            "endpoint": { "$ref": "#/$defs/endpoint" },
-            "request": { "type": "object" },
-            "timeout": { "description": "Seconds (default 5, at most 60).", "type": "number", "exclusiveMinimum": 0 }
+            "op": {
+              "const": "call"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "endpoint": {
+              "$ref": "#/$defs/endpoint"
+            },
+            "request": {
+              "type": "object"
+            },
+            "timeout": {
+              "description": "Seconds (default 5, at most 60).",
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
           }
         },
         {
-          "description": "Reads (get) or sets (set, needs write access) parameters of a node.",
+          "description": "Reads (get) or sets (set, needs write access) parameters of a ROS 2 node, or of the active configuration set of an OpenRTM-aist component when node is its path (…/Name0.rtc).",
           "type": "object",
-          "required": ["op", "id", "node"],
+          "required": [
+            "op",
+            "id",
+            "node"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "param" },
-            "id": { "$ref": "#/$defs/id" },
-            "node": { "description": "The node's fully qualified name: /planner.", "type": "string" },
-            "get": { "type": "array", "items": { "type": "string" } },
-            "set": { "type": "object" }
+            "op": {
+              "const": "param"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "node": {
+              "description": "The node's fully qualified name: /planner.",
+              "type": "string"
+            },
+            "get": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "set": {
+              "type": "object"
+            }
           }
         }
       ]
     },
     "topicRef": {
       "type": "object",
-      "required": ["topic", "type"],
+      "required": [
+        "topic",
+        "type"
+      ],
       "additionalProperties": false,
-      "properties": { "topic": { "type": "string" }, "type": { "type": "string" } }
+      "properties": {
+        "topic": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      }
     },
     "serviceRef": {
       "type": "object",
-      "required": ["service", "type"],
+      "required": [
+        "service",
+        "type"
+      ],
       "additionalProperties": false,
-      "properties": { "service": { "type": "string" }, "type": { "type": "string" } }
+      "properties": {
+        "service": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      }
     },
     "ros2Graph": {
       "type": "object",
-      "required": ["nodes", "topics"],
+      "required": [
+        "nodes",
+        "topics"
+      ],
       "additionalProperties": false,
       "properties": {
         "nodes": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["name", "namespace", "publishers", "subscribers", "services", "clients"],
+            "required": [
+              "name",
+              "namespace",
+              "publishers",
+              "subscribers",
+              "services",
+              "clients"
+            ],
             "additionalProperties": false,
             "properties": {
-              "name": { "type": "string" },
-              "namespace": { "type": "string" },
-              "publishers": { "type": "array", "items": { "$ref": "#/$defs/topicRef" } },
-              "subscribers": { "type": "array", "items": { "$ref": "#/$defs/topicRef" } },
-              "services": { "type": "array", "items": { "$ref": "#/$defs/serviceRef" } },
-              "clients": { "type": "array", "items": { "$ref": "#/$defs/serviceRef" } }
+              "name": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "publishers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/topicRef"
+                }
+              },
+              "subscribers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/topicRef"
+                }
+              },
+              "services": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/serviceRef"
+                }
+              },
+              "clients": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/serviceRef"
+                }
+              }
             }
           }
         },
@@ -166,13 +333,31 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["name", "types", "publishers", "subscribers"],
+            "required": [
+              "name",
+              "types",
+              "publishers",
+              "subscribers"
+            ],
             "additionalProperties": false,
             "properties": {
-              "name": { "type": "string" },
-              "types": { "type": "array", "items": { "type": "string" } },
-              "publishers": { "type": "integer", "minimum": 0 },
-              "subscribers": { "type": "integer", "minimum": 0 }
+              "name": {
+                "type": "string"
+              },
+              "types": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "publishers": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "subscribers": {
+                "type": "integer",
+                "minimum": 0
+              }
             }
           }
         }
@@ -183,105 +368,239 @@
       "oneOf": [
         {
           "type": "object",
-          "required": ["op", "agent", "protocol", "backends", "write"],
+          "required": [
+            "op",
+            "agent",
+            "protocol",
+            "backends",
+            "write"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "hello" },
-            "agent": { "description": "The agent's version.", "type": "string" },
-            "protocol": { "const": 1 },
-            "backends": { "type": "array", "items": { "enum": ["ros2", "openrtm"] } },
-            "write": { "description": "Whether this connection may write to the running system.", "type": "boolean" },
+            "op": {
+              "const": "hello"
+            },
+            "agent": {
+              "description": "The agent's version.",
+              "type": "string"
+            },
+            "protocol": {
+              "const": 1
+            },
+            "backends": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "ros2",
+                  "openrtm"
+                ]
+              }
+            },
+            "write": {
+              "description": "Whether this connection may write to the running system.",
+              "type": "boolean"
+            },
             "writeTopics": {
               "description": "When only these topics and services may be written.",
               "type": "array",
-              "items": { "type": "string" }
+              "items": {
+                "type": "string"
+              }
             }
           }
         },
         {
           "type": "object",
-          "required": ["op"],
-          "additionalProperties": false,
-          "properties": { "op": { "const": "pair_required" } }
-        },
-        {
-          "type": "object",
-          "required": ["op", "token"],
-          "additionalProperties": false,
-          "properties": { "op": { "const": "paired" }, "token": { "type": "string" } }
-        },
-        {
-          "type": "object",
-          "required": ["op", "ros2"],
-          "additionalProperties": false,
-          "properties": { "op": { "const": "graph" }, "ros2": { "$ref": "#/$defs/ros2Graph" } }
-        },
-        {
-          "type": "object",
-          "required": ["op", "id", "type"],
+          "required": [
+            "op"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "subscribed" },
-            "id": { "$ref": "#/$defs/id" },
-            "type": { "type": "string" }
+            "op": {
+              "const": "pair_required"
+            }
           }
         },
         {
           "type": "object",
-          "required": ["op", "sub", "t", "rate"],
+          "required": [
+            "op",
+            "token"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "sample" },
-            "sub": { "$ref": "#/$defs/id" },
-            "t": { "description": "When the agent received it: seconds since 1970.", "type": "number" },
-            "value": { "type": "object" },
-            "rate": { "description": "Samples received per second lately.", "type": "number", "minimum": 0 },
+            "op": {
+              "const": "paired"
+            },
+            "token": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "ros2"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "graph"
+            },
+            "ros2": {
+              "$ref": "#/$defs/ros2Graph"
+            },
+            "openrtm": {
+              "$ref": "#/$defs/rtmGraph"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id",
+            "type"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "subscribed"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "sub",
+            "t",
+            "rate"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "sample"
+            },
+            "sub": {
+              "$ref": "#/$defs/id"
+            },
+            "t": {
+              "description": "When the agent received it: seconds since 1970.",
+              "type": "number"
+            },
+            "value": {
+              "type": "object"
+            },
+            "rate": {
+              "description": "Samples received per second lately.",
+              "type": "number",
+              "minimum": 0
+            },
             "summary": {
               "type": "object",
-              "required": ["size"],
+              "required": [
+                "size"
+              ],
               "additionalProperties": false,
-              "properties": { "size": { "description": "About how many bytes.", "type": "integer", "minimum": 0 } }
+              "properties": {
+                "size": {
+                  "description": "About how many bytes.",
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           }
         },
         {
           "type": "object",
-          "required": ["op", "id"],
-          "additionalProperties": false,
-          "properties": { "op": { "const": "published" }, "id": { "$ref": "#/$defs/id" } }
-        },
-        {
-          "type": "object",
-          "required": ["op", "id", "response"],
+          "required": [
+            "op",
+            "id"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "reply" },
-            "id": { "$ref": "#/$defs/id" },
-            "response": { "type": "object" }
+            "op": {
+              "const": "published"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            }
           }
         },
         {
           "type": "object",
-          "required": ["op", "id"],
+          "required": [
+            "op",
+            "id",
+            "response"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "params" },
-            "id": { "$ref": "#/$defs/id" },
-            "values": { "description": "For get: by name, null when not set.", "type": "object" },
+            "op": {
+              "const": "reply"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "response": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "params"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "values": {
+              "description": "For get: by name, null when not set.",
+              "type": "object"
+            },
             "results": {
               "description": "For set: by name, null when set, else the reason.",
               "type": "object",
-              "additionalProperties": { "type": ["string", "null"] }
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
             }
           }
         },
         {
           "type": "object",
-          "required": ["op", "code", "message"],
+          "required": [
+            "op",
+            "code",
+            "message"
+          ],
           "additionalProperties": false,
           "properties": {
-            "op": { "const": "error" },
-            "id": { "$ref": "#/$defs/id" },
+            "op": {
+              "const": "error"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
             "code": {
               "enum": [
                 "bad_request",
@@ -296,10 +615,90 @@
                 "backend"
               ]
             },
-            "message": { "type": "string" }
+            "message": {
+              "type": "string"
+            }
           }
         }
       ]
+    },
+    "rtmGraph": {
+      "description": "The OpenRTM-aist components in the naming service (only with --naming).",
+      "type": "object",
+      "required": [
+        "components"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "name",
+              "typeName",
+              "state",
+              "ports",
+              "configuration"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "In the naming service: host.host_cxt/Name0.rtc.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The instance name: Name0.",
+                "type": "string"
+              },
+              "typeName": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "CREATED",
+                  "INACTIVE",
+                  "ACTIVE",
+                  "ERROR"
+                ]
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "kind"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "description": "Name0.out",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "description": "DataOutPort, DataInPort or CorbaPort.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "description": "A data port's type: IDL:RTC/TimedLong:1.0.",
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "configuration": {
+                "description": "The active configuration set.",
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

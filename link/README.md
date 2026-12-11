@@ -1,8 +1,8 @@
 # architecttree-link
 
 Connects the [ArchitectTree](https://architecttree.com) editor in your browser
-to the ROS 2 system running on your machine: the editor shows the running
-nodes and topics against your SysML v2 model, live values, and (later) runs
+to the ROS 2 and OpenRTM-aist systems running on your machine: the editor
+shows the running nodes, components and topics against your SysML v2 model, live values, and (later) runs
 simulations next to the real system.
 
 A browser cannot speak DDS, so this small program does, with
@@ -38,13 +38,29 @@ connections need no code.
 | `--domain N` | The ROS 2 domain (default: `ROS_DOMAIN_ID`, else 0) |
 | `--allow-write` | Let the browser publish, call services and set parameters |
 | `--write-topic NAME` | Let it write to this topic, service or node only (repeatable) |
+| `--naming HOST:PORT` | Also OpenRTM-aist: the RT components of this naming service (such as `localhost:2809`) |
+| `--rtm-host HOST` | The address the components reach the agent at, when they run on another machine (default `127.0.0.1`) |
 | `--msg-dir DIR` | More `.msg` / `.srv` files (repeatable); the editor also sends the types of the model |
 | `--port N` | Another port than 7447 |
 | `--origin URL` | Another site that may connect (repeatable) |
 | `architecttree-link tokens` | The paired browsers; `tokens revoke <id>` or `tokens revoke all` |
 
 The same settings can go in `~/.config/architecttree-link/config.toml`
-(`port`, `domain`, `allow-write`, `write-topics`, `msg-dirs`, `origins`).
+(`port`, `domain`, `allow-write`, `write-topics`, `msg-dirs`, `origins`,
+`naming`, `rtm-host`).
+
+### OpenRTM-aist
+
+With `--naming`, the agent also lists the RT components bound in the naming
+service (their state, ports and active configuration set). To watch an out
+port it makes a connector to the port (`corba_cdr`, push, `new`) that sends
+the data to an in port of its own, and removes it when the browser stops
+watching; writing to an in port (with `--allow-write`) makes one connector
+and keeps it. The data types of `BasicDataType.idl` (`TimedLong`,
+`TimedDoubleSeq`...) and the usual ones of `ExtendedDataTypes.idl`
+(`TimedPose2D`, `TimedVelocity2D`, `TimedPose3D`...) are shown as values;
+other types as their size only. Configuration parameters are read, and set
+with write access, through the editor.
 
 ## Safety
 
