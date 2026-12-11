@@ -48,6 +48,9 @@ pub struct Element {
     pub ports: Vec<Port>,
     #[serde(default)]
     pub parts: Vec<Part>,
+    /// A port def's service operations; empty for other elements.
+    #[serde(default)]
+    pub operations: Vec<Operation>,
     #[serde(default)]
     pub metadata: Map<String, Value>,
     pub resolved_source: Option<Value>,
@@ -85,6 +88,54 @@ pub struct Port {
     pub side: String,
     #[serde(default)]
     pub features: Vec<PortFeature>,
+    /// Its definition's service operations.
+    #[serde(default)]
+    pub operations: Vec<Operation>,
+}
+
+/// A service operation: an action a port def owns.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Operation {
+    pub id: String,
+    pub name: String,
+    pub doc: Option<String>,
+    /// The directed attributes and items but `out result`, by name.
+    #[serde(default)]
+    pub params: Vec<Param>,
+    /// What it returns (its `out result`), if anything.
+    pub result: Option<OperationResult>,
+    /// Its undirected attributes (`httpMethod`, ...).
+    #[serde(default)]
+    pub attributes: Vec<Attribute>,
+}
+
+/// An operation's parameter.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Param {
+    pub id: String,
+    pub name: String,
+    /// `in`, `out` or `inout`.
+    pub direction: String,
+    /// `attribute` or `item`.
+    pub kind: String,
+    #[serde(rename = "type")]
+    pub type_name: Option<String>,
+    pub type_id: Option<String>,
+    pub multiplicity: String,
+}
+
+/// What an operation returns.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationResult {
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "type")]
+    pub type_name: Option<String>,
+    pub type_id: Option<String>,
+    pub multiplicity: String,
 }
 
 /// A directed attribute or item of a port's definition, as seen from the

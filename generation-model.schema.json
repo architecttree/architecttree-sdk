@@ -42,7 +42,7 @@
   "$defs": {
     "element": {
       "type": "object",
-      "required": ["id", "type", "name", "qualifiedName", "owner", "doc", "typeId", "typeName", "specializes", "properties", "attributes", "ports", "parts", "metadata", "resolvedSource", "library"],
+      "required": ["id", "type", "name", "qualifiedName", "owner", "doc", "typeId", "typeName", "specializes", "properties", "attributes", "ports", "parts", "operations", "metadata", "resolvedSource", "library"],
       "properties": {
         "id": {"type": "string"},
         "type": {"type": "string", "description": "A SysML v2 metaclass name: PartDefinition, PartUsage, PortDefinition, ..."},
@@ -57,6 +57,7 @@
         "attributes": {"type": "array", "items": {"$ref": "#/$defs/attribute"}},
         "ports": {"type": "array", "items": {"$ref": "#/$defs/port"}},
         "parts": {"type": "array", "items": {"$ref": "#/$defs/part"}},
+        "operations": {"type": "array", "items": {"$ref": "#/$defs/operation"}, "description": "A port def's service operations (its actions, own and inherited); empty for other elements."},
         "metadata": {
           "type": "object",
           "description": "Metadata by name, e.g. SourceRepository {url?, path?, revision?}.",
@@ -98,7 +99,7 @@
     },
     "port": {
       "allOf": [{"$ref": "#/$defs/feature"}],
-      "required": ["conjugated", "direction", "side", "features"],
+      "required": ["conjugated", "direction", "side", "features", "operations"],
       "properties": {
         "conjugated": {"type": "boolean"},
         "direction": {"enum": ["in", "out", "inout", null]},
@@ -121,6 +122,46 @@
       }
     },
     "part": {"allOf": [{"$ref": "#/$defs/feature"}]},
+    "operation": {
+      "type": "object",
+      "description": "A service operation: an action a port def owns (docs/design/distributed-generators.md). The same from either side of a conjugated port.",
+      "required": ["id", "name", "doc", "params", "result", "attributes"],
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "doc": {"type": ["string", "null"]},
+        "params": {
+          "type": "array",
+          "description": "The directed attributes and items but `out result`, by name.",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "direction", "kind", "type", "typeId", "multiplicity"],
+            "properties": {
+              "id": {"type": "string"},
+              "name": {"type": "string"},
+              "direction": {"enum": ["in", "out", "inout"]},
+              "kind": {"enum": ["attribute", "item"]},
+              "type": {"type": ["string", "null"]},
+              "typeId": {"type": ["string", "null"]},
+              "multiplicity": {"type": "string"}
+            }
+          }
+        },
+        "result": {
+          "type": ["object", "null"],
+          "description": "What it returns: its `out result` parameter; null for none.",
+          "required": ["id", "kind", "type", "typeId", "multiplicity"],
+          "properties": {
+            "id": {"type": "string"},
+            "kind": {"enum": ["attribute", "item"]},
+            "type": {"type": ["string", "null"]},
+            "typeId": {"type": ["string", "null"]},
+            "multiplicity": {"type": "string"}
+          }
+        },
+        "attributes": {"type": "array", "items": {"$ref": "#/$defs/attribute"}, "description": "Its undirected attributes, with those of its action def (httpMethod, ...)."}
+      }
+    },
     "connection": {
       "type": "object",
       "required": ["id", "owner", "type", "definition", "from", "to"],
