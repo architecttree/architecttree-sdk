@@ -7,6 +7,7 @@ use anyhow::Context as _;
 use architecttree_link::auth::{DEFAULT_ORIGINS, Pairing, TokenStore};
 use architecttree_link::backend::Rtm;
 use architecttree_link::config::{self, DEFAULT_PORT, FileConfig};
+use architecttree_link::mcp::{self, Mcp};
 use architecttree_link::ros2::DdsRos2;
 use architecttree_link::rtm::CorbaRtm;
 use architecttree_link::server::{Agent, Settings, router};
@@ -65,6 +66,10 @@ enum Command {
         #[command(subcommand)]
         action: Option<TokensAction>,
     },
+    /// Runs as a local MCP server on stdin and stdout, for Claude Code,
+    /// Claude Desktop and other MCP clients (no browser, no pairing). The
+    /// same options apply; read-only unless --allow-write.
+    Mcp,
 }
 
 #[derive(Debug, Subcommand)]
@@ -79,6 +84,16 @@ fn tokens_path() -> anyhow::Result<PathBuf> {
     Ok(config::config_dir()
         .context("no home folder to keep the tokens in")?
         .join("tokens.json"))
+}
+
+fn access(allow_write: bool, write_topics: &[String]) -> String {
+    if allow_write {
+        "may write".to_string()
+    } else if write_topics.is_empty() {
+        "read-only".to_string()
+    } else {
+        format!("may write to {} only", write_topics.join(", "))
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -152,6 +167,30 @@ fn main() -> anyhow::Result<()> {
         }
         None => None,
     };
+    if let Some(Command::Mcp) = &cli.command {
+        // stdout carries the protocol only: everything else goes to stderr.
+        let mcp = Arc::new(Mcp {
+            ros2: Arc::new(ros2),
+            rtm,
+            allow_write,
+            write_topics: write_topics.clone(),
+        });
+        eprintln!(
+            "architecttree-link {} as an MCP server on stdio (ROS 2 domain {domain}{}, {}).",
+            env!("CARGO_PKG_VERSION"),
+            naming
+                .as_deref()
+                .map(|n| format!(", OpenRTM naming {n}"))
+                .unwrap_or_default(),
+            access(allow_write, &write_topics)
+        );
+        let runtime = tokio::runtime::Runtime::new()?;
+        return runtime.block_on(async move {
+            let input = tokio::io::BufReader::new(tokio::io::stdin());
+            mcp::serve(mcp, input, tokio::io::stdout()).await?;
+            Ok(())
+        });
+    }
     let agent = Arc::new(Agent {
         settings: Settings {
             port,
@@ -178,13 +217,7 @@ fn main() -> anyhow::Result<()> {
             .with_context(|| {
                 format!("listening on 127.0.0.1:{port} (is another agent running?)")
             })?;
-        let access = if allow_write {
-            "may write".to_string()
-        } else if write_topics.is_empty() {
-            "read-only".to_string()
-        } else {
-            format!("may write to {} only", write_topics.join(", "))
-        };
+        let access = access(allow_write, &write_topics);
         eprintln!(
             "architecttree-link {} on ws://127.0.0.1:{port} (ROS 2 domain {domain}{}, {access}).",
             env!("CARGO_PKG_VERSION"),

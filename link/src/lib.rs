@@ -13,6 +13,7 @@ pub mod backend;
 pub mod config;
 pub mod graph;
 pub mod json;
+pub mod mcp;
 pub mod params;
 pub mod protocol;
 pub mod record;

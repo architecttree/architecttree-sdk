@@ -74,6 +74,40 @@ and keeps it. The data types of `BasicDataType.idl` (`TimedLong`,
 other types as their size only. Configuration parameters are read, and set
 with write access, through the editor.
 
+## Use it from Claude (MCP)
+
+`architecttree-link mcp` runs the agent as a local MCP server on stdin and
+stdout instead of the WebSocket, so that Claude Code, Claude Desktop or
+another MCP client on this machine can look at the running system. It takes
+the same options and settings file; there is no browser and no pairing.
+
+```sh
+claude mcp add architecttree-link -- architecttree-link mcp --naming localhost:2809
+```
+
+or, in Claude Desktop's `claude_desktop_config.json`:
+
+```json
+{ "mcpServers": { "architecttree-link": {
+    "command": "architecttree-link", "args": ["mcp"] } } }
+```
+
+| Tool | |
+|---|---|
+| `graph` | ROS 2 nodes, topics and services; OpenRTM-aist components, their state and ports |
+| `echo` | A few messages of a topic or data port (at most 20, waiting at most 10 seconds) |
+| `rate` | How often a topic or port gets messages (Hz, average size) |
+| `get_parameters` | Parameters of a node, or a component's active configuration set |
+| `set_parameters` | Sets them (needs write access) |
+| `call_service` | Calls a service (read-only services always, others need write access) |
+| `publish` | Publishes on a topic or writes to an in port (needs write access) |
+
+Name OpenRTM-aist ports as `component path:port` (such as
+`localhost.host_cxt/Talker0.rtc:Talker0.out`) and components by their path.
+It is read-only like the WebSocket: start it with `--allow-write`, or
+`--write-topic NAME`, before letting Claude write. Only the protocol goes to
+stdout; messages for you go to stderr.
+
 ## Safety
 
 - It listens on 127.0.0.1 only, never on the network.
