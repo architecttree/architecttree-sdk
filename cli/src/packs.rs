@@ -1,6 +1,7 @@
 //! Generator packs on disk: a folder or a zip with
 //! architecttree-generator.toml and either templates/ (a template
-//! generator) or generator.wasm (a WASM generator), or a bare .wasm.
+//! generator), generator.wasm (a WASM generator) or behavior.wasm (a
+//! behavior), or a bare .wasm.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -21,6 +22,9 @@ pub enum Local {
         options: Value,
         manifest: Option<String>,
     },
+    /// A behavior (docs/design/live-simulation.md 20i): the component and
+    /// its declared options (its parameters).
+    Behavior { component: Vec<u8>, options: Value },
 }
 
 /// Reads a pack folder, a pack zip or a bare .wasm.
@@ -30,6 +34,11 @@ pub fn load_local(path: &Path) -> Result<Local, String> {
         let text = std::fs::read_to_string(path.join(MANIFEST))
             .map_err(|e| format!("{shown}/{MANIFEST}: {e}"))?;
         let (kind, options) = manifest(&text)?;
+        if kind == "behavior" {
+            let component = std::fs::read(path.join("behavior.wasm"))
+                .map_err(|e| format!("{shown}/behavior.wasm: {e}"))?;
+            return Ok(Local::Behavior { component, options });
+        }
         return if kind == "wasm" {
             let component = std::fs::read(path.join("generator.wasm"))
                 .map_err(|e| format!("{shown}/generator.wasm: {e}"))?;
@@ -69,6 +78,12 @@ pub fn from_zip(bytes: Vec<u8>, shown: &str) -> Result<Local, String> {
     };
     let text = String::from_utf8_lossy(&find(MANIFEST)?).into_owned();
     let (kind, options) = manifest(&text)?;
+    if kind == "behavior" {
+        return Ok(Local::Behavior {
+            component: find("behavior.wasm")?,
+            options,
+        });
+    }
     if kind == "wasm" {
         Ok(Local::Wasm {
             component: find("generator.wasm")?,
@@ -87,9 +102,9 @@ pub fn from_zip(bytes: Vec<u8>, shown: &str) -> Result<Local, String> {
 pub fn manifest(text: &str) -> Result<(String, Value), String> {
     let manifest: Value = toml::from_str(text).map_err(|e| format!("{MANIFEST}: {e}"))?;
     let kind = manifest["generator"]["kind"].as_str().unwrap_or_default();
-    if kind != "wasm" && kind != "template" {
+    if !matches!(kind, "wasm" | "template" | "behavior") {
         return Err(format!(
-            "{MANIFEST}: generator.kind is \"template\" or \"wasm\"."
+            "{MANIFEST}: generator.kind is \"template\", \"wasm\" or \"behavior\"."
         ));
     }
     Ok((

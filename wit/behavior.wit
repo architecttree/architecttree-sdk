@@ -1,0 +1,22 @@
+// The interface of behaviors (docs/design/live-simulation.md 20i): the
+// code of a part def, calc def or action def that the model names with
+// `@Implementation { component = "owner/name"; version = "1.0.0"; }`.
+// A behavior is a WebAssembly component exporting this world. Like WASM
+// generators, ArchitectTree's server never runs it: the browser runs it in
+// a sandbox (jco, a Worker in an iframe) during a simulation, with a
+// minimal WASI (no files, no network, no environment). A step may take at
+// most 100 ms.
+package architecttree:behavior@0.1.0;
+
+world behavior {
+  /// Called once before the run: `params` are the values of the
+  /// behavior's options (its architecttree-generator.toml) as a JSON
+  /// object. Err: the behavior cannot run (the message says why).
+  export init: func(params: string) -> result<_, string>;
+  /// Called on every signal the part receives and, with no signals, every
+  /// period the run asks for. `t`: the simulation time in seconds;
+  /// `inputs`: `{"received": [{"port", "signal", "value"}]}` as JSON.
+  /// Returns `{"send": [{"port", "signal"?, "value"}]}` as JSON: what to
+  /// send through the part's ports. Err: the step failed and the run stops.
+  export step: func(t: f64, inputs: string) -> result<string, string>;
+}

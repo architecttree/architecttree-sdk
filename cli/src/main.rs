@@ -6,7 +6,9 @@ use std::process::ExitCode;
 
 use architecttree_gen::packs::{self, Local};
 use architecttree_gen::remote::Server;
-use architecttree_gen::{Output, describe, run_component, run_template, testing, write_into};
+use architecttree_gen::{
+    BehaviorRun, Output, describe, run_component, run_template, testing, write_into,
+};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
@@ -57,6 +59,25 @@ enum Command {
         /// are not there). Without it the files are listed as JSON.
         #[arg(long)]
         into: Option<PathBuf>,
+    },
+    /// Tries a behavior (a pack folder or .zip with behavior.wasm, a bare
+    /// .wasm, or a registered owner/name[@version]) the way a simulation
+    /// runs it: init with the options, then one step for each line of
+    /// standard input, `{"t": seconds, "inputs": {"received": [...]}}`,
+    /// printing what the step sends as one JSON line.
+    Step {
+        behavior: String,
+        /// An option of the behavior, name=value (again for more).
+        #[arg(long = "option", value_name = "NAME=VALUE")]
+        options: Vec<String>,
+        #[arg(
+            long,
+            env = "ARCHITECTTREE_URL",
+            default_value = "https://architecttree.com"
+        )]
+        server: String,
+        #[arg(long, env = "ARCHITECTTREE_TOKEN", hide_env_values = true)]
+        token: Option<String>,
     },
     /// Prints a component's definition (its describe).
     Describe { component: PathBuf },
@@ -149,8 +170,50 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     let options = packs::option_values(&options, &declared)?;
                     run_component(&component, &model, &options.to_string())?
                 }
+                Local::Behavior { .. } => {
+                    return Err(format!(
+                        "{name} is a behavior, not a generator: try it with \
+                         `architecttree-gen step`."
+                    ));
+                }
             };
             report(&output, into.as_deref())
+        }
+        Command::Step {
+            behavior,
+            options,
+            server,
+            token,
+        } => {
+            let server = Server::new(&server, token);
+            let (local, name, _) = load(&behavior, &server, None)?;
+            let (component, declared) = match local {
+                Local::Behavior { component, options } => (component, options),
+                Local::Wasm {
+                    component,
+                    manifest: None,
+                    ..
+                } => (component, Value::Null),
+                _ => return Err(format!("{name} is a generator, not a behavior.")),
+            };
+            let params = packs::option_values(&options, &declared)?;
+            let mut run = BehaviorRun::start(&component, &params.to_string())?;
+            for line in std::io::stdin().lines() {
+                let line = line.map_err(|e| e.to_string())?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let input: Value =
+                    serde_json::from_str(&line).map_err(|e| format!("{line}: {e}"))?;
+                let t = input["t"].as_f64().unwrap_or(0.0);
+                let inputs = input.get("inputs").cloned().unwrap_or(json!({}));
+                println!("{}", run.step(t, &inputs.to_string())?);
+            }
+            let log = run.log();
+            if !log.is_empty() {
+                eprint!("{log}");
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Command::Test { pack, update } => {
             let results = testing::test_pack(&pack, update)?;
@@ -229,6 +292,11 @@ fn load(
             component: server.component(&release, project)?,
             options: release.options.clone(),
             manifest: None,
+        }
+    } else if release.kind == "behavior" {
+        Local::Behavior {
+            component: server.component(&release, project)?,
+            options: release.options.clone(),
         }
     } else {
         packs::from_zip(server.pack(&release, project)?, &release.full_name)?

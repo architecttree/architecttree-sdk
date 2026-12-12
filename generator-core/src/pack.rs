@@ -180,8 +180,8 @@ pub fn manifest(entries: &BTreeMap<String, Vec<u8>>) -> Result<Manifest, Vec<Str
             header.version
         ));
     }
-    if !matches!(header.kind.as_str(), "template" | "wasm") {
-        errors.push("generator.kind must be \"template\" or \"wasm\".".to_string());
+    if !matches!(header.kind.as_str(), "template" | "wasm" | "behavior") {
+        errors.push("generator.kind must be \"template\", \"wasm\" or \"behavior\".".to_string());
     }
     if !SCHEMA_VERSIONS.contains(&header.schema) {
         errors.push(format!(
@@ -225,6 +225,9 @@ pub fn manifest(entries: &BTreeMap<String, Vec<u8>>) -> Result<Manifest, Vec<Str
                 option.name
             ));
         }
+    }
+    if header.kind == "behavior" && !manifest.files.is_empty() {
+        errors.push("A behavior has no [[files]]: it runs in a simulation.".to_string());
     }
     if header.kind == "template" {
         if manifest.files.is_empty() {
@@ -381,6 +384,30 @@ path = "a.txt"
         let pack = read(&zip).unwrap();
         assert_eq!(pack.manifest.generator.name, "acme-gen");
         assert_eq!(pack.templates.keys().collect::<Vec<_>>(), ["a.tera"]);
+    }
+
+    #[test]
+    fn a_behavior_needs_no_files_or_roots() {
+        let manifest =
+            "[generator]\nname = \"gain\"\nversion = \"0.1.0\"\nkind = \"behavior\"\nschema = 1\n";
+        let entries = unzip(
+            &zip_files(&[(MANIFEST, manifest.as_bytes())]),
+            MAX_PACK_BYTES,
+        )
+        .unwrap();
+        let manifest = super::manifest(&entries).unwrap();
+        assert_eq!(manifest.generator.kind, "behavior");
+        let with_files = format!(
+            "{manifest}[[files]]\ntemplate = \"a.tera\"\npath = \"a\"\n",
+            manifest = "[generator]\nname = \"gain\"\nversion = \"0.1.0\"\nkind = \"behavior\"\nschema = 1\n"
+        );
+        let entries = unzip(
+            &zip_files(&[(MANIFEST, with_files.as_bytes())]),
+            MAX_PACK_BYTES,
+        )
+        .unwrap();
+        let errors = super::manifest(&entries).unwrap_err().join(" ");
+        assert!(errors.contains("files"), "{errors}");
     }
 
     #[test]

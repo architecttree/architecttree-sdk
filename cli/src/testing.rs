@@ -21,6 +21,12 @@ pub struct CaseResult {
 
 pub fn test_pack(dir: &Path, update: bool) -> Result<Vec<CaseResult>, String> {
     let local = packs::load_local(dir)?;
+    if let Local::Behavior { .. } = &local {
+        return Err(format!(
+            "{} is a behavior: try it with `architecttree-gen step`.",
+            dir.display()
+        ));
+    }
     if let Local::Wasm {
         component,
         manifest: Some(manifest),
@@ -80,6 +86,7 @@ fn run_case(local: &Local, case: &Path) -> Result<Output, String> {
             &model,
             &packs::with_defaults(&options, declared).to_string(),
         ),
+        Local::Behavior { .. } => Err("a behavior generates nothing.".to_string()),
     }
 }
 

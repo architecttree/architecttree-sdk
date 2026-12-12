@@ -109,6 +109,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
+name = "architecttree-behavior"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
 name = "architecttree-gen"
 version = "0.1.0"
 dependencies = [
@@ -1089,6 +1098,14 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_derive",
+ "serde_json",
+]
+
+[[package]]
+name = "gain"
+version = "0.1.0"
+dependencies = [
+ "architecttree-behavior",
  "serde_json",
 ]
 

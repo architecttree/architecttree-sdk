@@ -20,6 +20,10 @@ sandbox.
 - `rust/examples/parts-readme`: an example WASM generator.
 - `wit/generator.wit`: the world a WASM generator exports
   (`architecttree:generator/generator`: `describe` and `generate`).
+- `rust/architecttree-behavior`: write a behavior in Rust, the code of a part
+  in a simulation (`Behavior`, `behavior!`); `rust/examples/gain` is an
+  example and `wit/behavior.wit` its world (`architecttree:behavior/behavior`:
+  `init` and `step`).
 - `generation-model.schema.json`: the JSON every generator reads.
 - `link`: **`architecttree-link`**, the agent that connects the editor in
   your browser to the ROS 2 system on your machine ([link/README.md](link/README.md)).
@@ -42,6 +46,8 @@ architecttree-gen run acme/my-gen@1.0.0 --project acme/robot --root <element id>
 architecttree-gen run ./my-gen --model generation-model.json   # a pack folder, a .zip or a .wasm
 architecttree-gen test ./my-gen [--update]                     # snapshot tests in tests/
 architecttree-gen publish ./my-gen --owner acme                # needs a token that may write
+echo '{"t": 0.1, "inputs": {"received": [{"port": "in", "value": 2}]}}' \
+  | architecttree-gen step ./gain --option gain=3                # try a behavior
 ```
 
 ## Write a WASM generator in Rust
@@ -57,6 +63,27 @@ cargo build --release --target wasm32-wasip2
 
 See `rust/examples/parts-readme`, and zip its `architecttree-generator.toml`
 with the `.wasm` as `generator.wasm` to register it.
+
+## Write a behavior in Rust
+
+A behavior is the code of a part def (or calc def, action def) in a
+simulation: the model names it with
+`@Implementation { component = "acme/gain"; version = "0.1.0"; }`. The
+browser runs it in a sandbox while the simulation runs: `init` once with the
+options, then `step` for every signal the part receives, each at most 100 ms.
+It never runs on the server.
+
+```sh
+cargo new --lib my-behavior && cd my-behavior
+cargo add --git https://github.com/architecttree/architecttree-sdk architecttree-behavior
+cargo add serde_json
+# Cargo.toml: [lib] crate-type = ["cdylib"]
+cargo build --release --target wasm32-wasip2
+```
+
+See `rust/examples/gain`: its `architecttree-generator.toml` has
+`kind = "behavior"`; zip it with the `.wasm` as `behavior.wasm` (or publish
+the folder) to register it.
 
 ## Contributing
 

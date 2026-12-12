@@ -3,7 +3,7 @@
 # architecttree-gen. Not part of the server (backend/).
 [workspace]
 resolver = "3"
-members = ["generator-core", "rust/architecttree-generator", "rust/examples/parts-readme", "cli", "link"]
+members = ["generator-core", "rust/architecttree-generator", "rust/architecttree-behavior", "rust/examples/parts-readme", "rust/examples/gain", "cli", "link"]
 
 [workspace.package]
 edition = "2024"

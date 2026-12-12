@@ -1,0 +1,24 @@
+# An example behavior (sdk/rust/examples/gain): every signal the part
+# receives is sent on through the port `output`, its numbers times `gain`.
+# Build:
+#   cargo build --release --target wasm32-wasip2 -p gain
+# and put target/wasm32-wasip2/release/gain.wasm in the zip as
+# behavior.wasm, next to this file.
+[generator]
+name = "gain"
+version = "0.1.0"
+kind = "behavior"
+description = "Sends what the part receives on through a port, its numbers times a gain (an example behavior)"
+schema = 1
+
+[[options]]
+name = "gain"
+type = "string"
+default = "2"
+description = "The factor (a number)"
+
+[[options]]
+name = "output"
+type = "string"
+default = "out"
+description = "The port to send through"

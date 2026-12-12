@@ -11,17 +11,19 @@ use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
+mod behavior;
 pub mod packs;
 pub mod remote;
 pub mod testing;
 
 mod bindings {
     wasmtime::component::bindgen!({
-        path: "../wit",
+        path: "../wit/generator.wit",
         world: "generator",
     });
 }
 
+pub use behavior::{BehaviorRun, STEP_TIMEOUT};
 use bindings::Generator;
 use bindings::architecttree::generator::types as wit;
 
