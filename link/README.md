@@ -42,13 +42,14 @@ connections need no code.
 | `--rtm-host HOST` | The address the components reach the agent at, when they run on another machine (default `127.0.0.1`) |
 | `--msg-dir DIR` | More `.msg` / `.srv` files (repeatable); the editor also sends the types of the model |
 | `--record-dir DIR` | Where recordings go and are read from (default `~/architecttree-recordings`) |
+| `--server URL` | The ArchitectTree server `compare_model` reads models from (default `https://architecttree.com`) |
 | `--port N` | Another port than 7447 |
 | `--origin URL` | Another site that may connect (repeatable) |
 | `architecttree-link tokens` | The paired browsers; `tokens revoke <id>` or `tokens revoke all` |
 
 The same settings can go in `~/.config/architecttree-link/config.toml`
 (`port`, `domain`, `allow-write`, `write-topics`, `msg-dirs`, `origins`,
-`naming`, `rtm-host`, `record-dir`).
+`naming`, `rtm-host`, `record-dir`, `server`).
 
 ### Recordings
 
@@ -101,6 +102,12 @@ or, in Claude Desktop's `claude_desktop_config.json`:
 | `set_parameters` | Sets them (needs write access) |
 | `call_service` | Calls a service (read-only services always, others need write access) |
 | `publish` | Publishes on a topic or writes to an in port (needs write access) |
+| `compare_model` | Compares a system of an ArchitectTree project (`owner/slug`) with what runs: which parts run, which do not, missing topics or ports, other types, nodes not in the model |
+
+`compare_model` reads the project from `--server` (default
+`https://architecttree.com`, or `server` in the settings file), with the
+personal access token in `ARCHITECTTREE_TOKEN` for a project that is not
+public, and matches it by the same rules as the editor's 実行 tab.
 
 Name OpenRTM-aist ports as `component path:port` (such as
 `localhost.host_cxt/Talker0.rtc:Talker0.out`) and components by their path.

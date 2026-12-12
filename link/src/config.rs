@@ -33,6 +33,9 @@ pub struct FileConfig {
     pub rtm_host: Option<String>,
     /// The folder of recordings (else `~/architecttree-recordings`).
     pub record_dir: Option<PathBuf>,
+    /// The ArchitectTree server `compare_model` reads models from (else
+    /// <https://architecttree.com>).
+    pub server: Option<String>,
 }
 
 /// The default folder of recordings: `architecttree-recordings` in the

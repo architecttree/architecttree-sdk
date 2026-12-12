@@ -179,6 +179,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.27.0",
  "toml",
+ "ureq",
 ]
 
 [[package]]

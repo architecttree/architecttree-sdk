@@ -8,6 +8,7 @@ use architecttree_link::auth::{DEFAULT_ORIGINS, Pairing, TokenStore};
 use architecttree_link::backend::Rtm;
 use architecttree_link::config::{self, DEFAULT_PORT, FileConfig};
 use architecttree_link::mcp::{self, Mcp};
+use architecttree_link::models::{DEFAULT_SERVER, ServerModels};
 use architecttree_link::ros2::DdsRos2;
 use architecttree_link::rtm::CorbaRtm;
 use architecttree_link::server::{Agent, Settings, router};
@@ -54,6 +55,11 @@ struct Cli {
     /// MCAP files here to replay them [default: ~/architecttree-recordings].
     #[arg(long, value_name = "DIR")]
     record_dir: Option<PathBuf>,
+    /// The ArchitectTree server `mcp`'s compare_model reads models from
+    /// (with ARCHITECTTREE_TOKEN for projects that are not public)
+    /// [default: https://architecttree.com].
+    #[arg(long, value_name = "URL")]
+    server: Option<String>,
     /// The settings file [default: ~/.config/architecttree-link/config.toml].
     #[arg(long)]
     config: Option<PathBuf>,
@@ -174,6 +180,13 @@ fn main() -> anyhow::Result<()> {
             rtm,
             allow_write,
             write_topics: write_topics.clone(),
+            models: Arc::new(ServerModels::new(
+                cli.server
+                    .as_deref()
+                    .or(file.server.as_deref())
+                    .unwrap_or(DEFAULT_SERVER),
+                std::env::var("ARCHITECTTREE_TOKEN").ok(),
+            )),
         });
         eprintln!(
             "architecttree-link {} as an MCP server on stdio (ROS 2 domain {domain}{}, {}).",

@@ -17,6 +17,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use crate::backend::{LinkError, READ_ONLY_SERVICES, Received, Ros2, Rtm};
+use crate::binding;
+use crate::models::{Models, valid_project};
 use crate::params;
 
 /// The MCP versions spoken, newest first.
@@ -40,7 +42,9 @@ their full name (/scan, /talker); OpenRTM-aist components by their path in the n
 (host.host_cxt/Talker0.rtc) and their data ports as path:port (host.host_cxt/Talker0.rtc:Talker0.out). \
 The agent is read-only unless it was started with --allow-write (or the name with --write-topic): then \
 set_parameters, call_service of services that change things, and publish are refused. echo returns at most \
-20 messages and waits at most 10 seconds.";
+20 messages and waits at most 10 seconds. compare_model reads a system of an ArchitectTree project (owner/slug) \
+and lists which parts run as nodes or components and what differs (missing topics or ports, other types, nodes \
+not in the model).";
 
 /// The agent as an MCP server.
 pub struct Mcp {
@@ -52,6 +56,8 @@ pub struct Mcp {
     pub allow_write: bool,
     /// Topics, services, nodes and components that may be written anyway.
     pub write_topics: Vec<String>,
+    /// Where `compare_model` reads models.
+    pub models: Arc<dyn Models>,
 }
 
 impl std::fmt::Debug for Mcp {
@@ -218,6 +224,15 @@ fn tools() -> Json {
                 "value": {"type": "object", "description": "The message as JSON, field by field."}
             }, "required": ["name", "value"], "additionalProperties": false}),
         ),
+        tool(
+            "compare_model",
+            "Compares a system of an ArchitectTree project with what runs: each part of the system (a part def with parts) is the ROS 2 node of its nodeName attribute or name, else the OpenRTM-aist component of its instanceName or <definition>0, with the topics or data ports of its ports. Lists the expected nodes and the findings: running, notRunning, notInModel, topicMissing, notConnected, portMissing, typeMismatch. The model is read from the server the agent was started with (ARCHITECTTREE_TOKEN for a project that is not public).",
+            true,
+            json!({"type": "object", "properties": {
+                "project": {"type": "string", "description": "owner/slug, or owner/slug@branch."},
+                "system": {"type": "string", "description": "The part def that is the system, by name; may be left out when the model has only one."}
+            }, "required": ["project"], "additionalProperties": false}),
+        ),
     ])
 }
 
@@ -311,6 +326,7 @@ impl Mcp {
                     "set_parameters" => self.set_parameters(args).await,
                     "call_service" => self.call_service(args).await,
                     "publish" => self.publish(args).await,
+                    "compare_model" => self.compare_model(args).await,
                     _ => return Some(rpc_error(id, -32602, &format!("no tool {name}"))),
                 };
                 match outcome {
@@ -511,6 +527,45 @@ impl Mcp {
         })
         .await?;
         Ok(json!({"response": response}))
+    }
+
+    async fn compare_model(&self, args: &Map<String, Json>) -> ToolResult {
+        let project = str_arg(args, "project")?.to_string();
+        if !valid_project(&project) {
+            return Err(bad("project is owner/slug or owner/slug@branch"));
+        }
+        let system = opt_str(args, "system")?.map(str::to_string);
+        let models = self.models.clone();
+        let p = project.clone();
+        let model = blocking(move || models.generation_model(&p)).await?;
+        let (system, expected) = binding::expected_nodes(&model, system.as_deref())?;
+        let ros2 = self.ros2.clone();
+        let graph = blocking(move || ros2.graph()).await?;
+        let rtm = match self.rtm.clone() {
+            Some(r) => Some(blocking(move || r.graph()).await?),
+            None => None,
+        };
+        let findings = binding::compare(&expected, &graph, rtm.as_ref());
+        let count = |k: &str| {
+            findings
+                .iter()
+                .filter(|f| serde_json::to_value(f).ok().is_some_and(|v| v["kind"] == k))
+                .count()
+        };
+        let summary = json!({
+            "parts": expected.len(),
+            "running": count("running"),
+            "notRunning": count("notRunning"),
+            "notInModel": count("notInModel"),
+            "differences": count("topicMissing") + count("notConnected") + count("portMissing") + count("typeMismatch"),
+        });
+        Ok(json!({
+            "project": project,
+            "system": system,
+            "summary": summary,
+            "findings": findings,
+            "expected": expected,
+        }))
     }
 
     async fn publish(&self, args: &Map<String, Json>) -> ToolResult {

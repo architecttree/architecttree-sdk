@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use architecttree_link::backend::{LinkError, Received, Ros2, Rtm, Subscription};
 use architecttree_link::mcp::{Mcp, serve};
+use architecttree_link::models::Models;
 use architecttree_link::protocol::{
     ErrorCode, Ros2Graph, Ros2Node, RtmComponent, RtmGraph, RtmPort, TopicRef,
 };
@@ -186,6 +187,74 @@ impl Rtm for FakeRtm {
     }
 }
 
+/// One project, `ysuga/chat`: the system `Chat` of a ROS 2 talker and
+/// listener and an RT component, as the server's generation model has it.
+struct FakeModels;
+
+fn element(id: &str, ty: &str, name: &str, owner: Option<&str>, extra: Json) -> Json {
+    let mut e = json!({"id": id, "type": ty, "name": name, "owner": owner,
+        "typeId": null, "specializes": [], "attributes": [], "ports": [], "parts": [],
+        "library": null});
+    for (k, v) in extra.as_object().unwrap() {
+        e[k] = v.clone();
+    }
+    e
+}
+
+fn attribute(name: &str, value: &str) -> Json {
+    json!({"name": name, "value": value, "valueText": format!("\"{value}\""), "inherited": false})
+}
+
+fn port(id: &str, name: &str, direction: &str, ty: Option<&str>, type_id: Option<&str>) -> Json {
+    json!({"id": id, "name": name, "conjugated": direction == "in", "inherited": true,
+        "features": [{"direction": direction, "kind": "item", "name": "msg", "type": ty, "typeId": type_id}]})
+}
+
+fn chat_model() -> Json {
+    json!({
+        "schemaVersion": 1,
+        "elements": [
+            element("std", "Package", "std_msgs", None, json!({})),
+            element("std.msg", "Package", "msg", Some("std"), json!({})),
+            element("string", "ItemDefinition", "String", Some("std.msg"), json!({})),
+            element("long", "ItemDefinition", "TimedLong", None, json!({})),
+            element("chat", "PartDefinition", "Chat", None, json!({})),
+            element("talker", "PartDefinition", "Talker", None, json!({})),
+            element("listener", "PartDefinition", "Listener", None, json!({})),
+            element("counter", "PartDefinition", "Counter", None, json!({})),
+            element("chat.talker", "PartUsage", "talker", Some("chat"), json!({
+                "typeId": "talker",
+                "ports": [port("talker.chatter", "chatter", "out", Some("String"), Some("string"))]})),
+            element("chat.listener", "PartUsage", "listener", Some("chat"), json!({
+                "typeId": "listener",
+                "attributes": [attribute("nodeName", "listener_node")],
+                "ports": [port("listener.chatter", "chatter", "in", Some("String"), Some("string"))]})),
+            element("chat.counter", "PartUsage", "counter", Some("chat"), json!({
+                "typeId": "counter",
+                "attributes": [attribute("instanceName", "Talker0")],
+                "ports": [
+                    port("counter.out", "out", "out", Some("TimedLong"), None),
+                    port("counter.in", "in", "in", Some("TimedLong"), None)]})),
+        ],
+        "connections": [{"id": "c1", "owner": "chat", "type": "ConnectionUsage", "definition": null,
+            "from": {"part": "talker", "partId": "chat.talker", "port": "chatter", "portId": "talker.chatter"},
+            "to": {"part": "listener", "partId": "chat.listener", "port": "chatter", "portId": "listener.chatter"}}],
+        "relationships": [],
+    })
+}
+
+impl Models for FakeModels {
+    fn generation_model(&self, project: &str) -> Result<Json, LinkError> {
+        if project != "ysuga/chat" {
+            return Err(LinkError::new(
+                ErrorCode::NotFound,
+                format!("no project {project}"),
+            ));
+        }
+        Ok(chat_model())
+    }
+}
+
 struct Setup {
     ros2: Arc<FakeRos2>,
     rtm: Arc<FakeRtm>,
@@ -200,6 +269,7 @@ fn setup(messages: usize, allow_write: bool, write_topics: &[&str]) -> Setup {
         rtm: Some(rtm.clone()),
         allow_write,
         write_topics: write_topics.iter().map(|s| s.to_string()).collect(),
+        models: Arc::new(FakeModels),
     });
     Setup { ros2, rtm, mcp }
 }
@@ -299,7 +369,8 @@ async fn initializes_and_lists_the_tools() {
             "get_parameters",
             "set_parameters",
             "call_service",
-            "publish"
+            "publish",
+            "compare_model"
         ]
     );
     for t in tools {
@@ -509,6 +580,7 @@ async fn without_openrtm_its_names_are_refused() {
         rtm: None,
         allow_write: true,
         write_topics: Vec::new(),
+        models: Arc::new(FakeModels),
     };
     let g = ok(&mcp, "graph", json!({})).await;
     assert_eq!(g["rtm"], Json::Null);
@@ -519,6 +591,59 @@ async fn without_openrtm_its_names_are_refused() {
     )
     .await;
     assert!(m.contains("--naming"), "{m}");
+}
+
+#[tokio::test]
+async fn compares_a_system_of_the_model_with_what_runs() {
+    let s = setup(0, false, &[]);
+    let r = ok(&s.mcp, "compare_model", json!({"project": "ysuga/chat"})).await;
+    assert_eq!(r["system"], "Chat");
+    assert_eq!(
+        r["findings"],
+        json!([
+            {"kind": "running", "part": "counter", "node": TALKER},
+            {"kind": "portMissing", "part": "counter", "node": TALKER, "port": "in", "name": "Talker0.in"},
+            {"kind": "notRunning", "part": "listener", "node": "/listener_node"},
+            {"kind": "running", "part": "talker", "node": "/talker"},
+        ])
+    );
+    assert_eq!(
+        r["summary"],
+        json!({"parts": 3, "running": 2, "notRunning": 1, "notInModel": 0, "differences": 1})
+    );
+    let listener = &r["expected"][1];
+    assert_eq!(listener["fullName"], "/listener_node");
+    assert_eq!(listener["subscribers"][0]["topic"], "/chatter");
+    assert_eq!(listener["subscribers"][0]["from"], "talker.chatter");
+    assert_eq!(
+        r["expected"][2]["publishers"][0]["type"],
+        "std_msgs/msg/String"
+    );
+    assert_eq!(r["expected"][0]["rtcPorts"][1]["type"], "TimedLong");
+
+    let r = ok(
+        &s.mcp,
+        "compare_model",
+        json!({"project": "ysuga/chat", "system": "Chat"}),
+    )
+    .await;
+    assert_eq!(r["summary"]["parts"], 3);
+    let m = refused(
+        &s.mcp,
+        "compare_model",
+        json!({"project": "ysuga/chat", "system": "Nope"}),
+    )
+    .await;
+    assert!(m.contains("Chat"), "{m}");
+    let m = refused(
+        &s.mcp,
+        "compare_model",
+        json!({"project": "ysuga/../admin"}),
+    )
+    .await;
+    assert!(m.contains("owner/slug"), "{m}");
+    let m = refused(&s.mcp, "compare_model", json!({"project": "ysuga/other"})).await;
+    assert!(m.contains("no project"), "{m}");
 }
 
 #[tokio::test]
