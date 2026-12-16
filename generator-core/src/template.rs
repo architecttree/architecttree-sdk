@@ -397,7 +397,13 @@ pub fn options(
 
 /// The elements a `for_each` names, in the model's order.
 fn select<'a>(model: &'a Json, root: Option<&'a Json>, selector: &str) -> Vec<&'a Json> {
-    let elements: Vec<&Json> = model["elements"].as_array().into_iter().flatten().collect();
+    let mut elements: Vec<&Json> = model["elements"].as_array().into_iter().flatten().collect();
+    let uml = model["language"] == "uml";
+    if uml {
+        // A UML model also holds the classifiers outside the root that
+        // those under it refer to: files are made only for those under it.
+        elements.retain(|e| e["inRoot"] != false);
+    }
     let of_type = |ty: &str| -> Vec<&'a Json> {
         elements
             .iter()
@@ -409,6 +415,16 @@ fn select<'a>(model: &'a Json, root: Option<&'a Json>, selector: &str) -> Vec<&'
     match selector {
         "elements" => elements.clone(),
         "packages" => of_type("Package"),
+        "classifiers" if uml => elements
+            .iter()
+            .copied()
+            .filter(|e| e["type"] != "Package")
+            .collect(),
+        "classes" if uml => of_type("Class"),
+        "interfaces" if uml => of_type("Interface"),
+        "enumerations" if uml => of_type("Enumeration"),
+        "data_types" if uml => of_type("DataType"),
+        _ if uml => Vec::new(),
         "part_definitions" => of_type("PartDefinition"),
         "port_definitions" => of_type("PortDefinition"),
         "attribute_definitions" => of_type("AttributeDefinition"),
@@ -886,5 +902,42 @@ mode = "once"
         assert_eq!(record["generator"], "acme/acme-ros2");
         assert_eq!(record["files"][3]["mode"], "once");
         assert_eq!(record["files"][3]["sha256"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn uml_selectors_make_files_only_for_what_is_under_the_root() {
+        let manifest = r#"
+[generator]
+name = "uml-list"
+version = "0.1.0"
+kind = "template"
+schema = 1
+language = "uml"
+roots = ["Package"]
+
+[[files]]
+for_each = "classifiers"
+template = "c.tera"
+path = "{{ e.module }}/{{ e.name }}.txt"
+
+[[files]]
+for_each = "interfaces"
+template = "c.tera"
+path = "traits/{{ e.name }}.txt"
+"#;
+        let pack = pack_with(manifest, &[("templates/c.tera", "{{ e.type }}")]).unwrap();
+        let element = |id: &str, ty: &str, module: &str, in_root: bool| json!({"id": id, "type": ty, "name": id, "module": module, "inRoot": in_root});
+        let model = json!({
+            "schemaVersion": 1, "language": "uml", "root": "p",
+            "elements": [
+                element("p", "Package", "", true),
+                element("Shape", "Interface", "a", true),
+                element("Circle", "Class", "a", true),
+                element("Outside", "Interface", "other", false),
+            ],
+        });
+        let output = generate(&pack, &model, &Map::new(), &about()).unwrap();
+        let paths: Vec<&str> = output.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["a/Shape.txt", "a/Circle.txt", "traits/Shape.txt"]);
     }
 }

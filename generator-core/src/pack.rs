@@ -16,7 +16,8 @@ pub const MAX_TEMPLATES: usize = 200;
 /// The generation model schema versions this server can give.
 pub const SCHEMA_VERSIONS: [i64; 1] = [crate::SCHEMA_VERSION];
 
-/// What `for_each` may name: the elements a file is made for.
+/// What `for_each` may name: the elements a file is made for. The first
+/// ones mean the same in both languages; the rest are SysML's or UML's.
 pub const SELECTORS: [&str; 9] = [
     "elements",
     "packages",
@@ -28,6 +29,23 @@ pub const SELECTORS: [&str; 9] = [
     "parts_of_root",
     "part_usages_of_root",
 ];
+
+/// What `for_each` may name in a generator of UML models
+/// (contracts/uml-generation-model.schema.json): only the elements under
+/// the root.
+pub const UML_SELECTORS: [&str; 7] = [
+    "elements",
+    "packages",
+    "classifiers",
+    "classes",
+    "interfaces",
+    "enumerations",
+    "data_types",
+];
+
+/// The modeling languages a generator may read: SysML v2 (the default)
+/// or UML.
+pub const LANGUAGES: [&str; 2] = ["sysml", "uml"];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +68,25 @@ pub struct Header {
     pub schema: i64,
     #[serde(default)]
     pub roots: Vec<String>,
+    /// The language of the models it reads (`sysml` when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+impl Header {
+    /// The language of the models it reads.
+    pub fn language(&self) -> &str {
+        self.language.as_deref().unwrap_or("sysml")
+    }
+
+    /// What its `for_each` may name.
+    pub fn selectors(&self) -> &'static [&'static str] {
+        if self.language() == "uml" {
+            &UML_SELECTORS
+        } else {
+            &SELECTORS
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -189,6 +226,13 @@ pub fn manifest(entries: &BTreeMap<String, Vec<u8>>) -> Result<Manifest, Vec<Str
             header.schema, SCHEMA_VERSIONS
         ));
     }
+    if !LANGUAGES.contains(&header.language()) {
+        errors.push(format!(
+            "generator.language \"{}\" is not one of {}.",
+            header.language(),
+            LANGUAGES.join(", ")
+        ));
+    }
     if header.description.chars().count() > 1000 {
         errors.push("generator.description is longer than 1000 characters.".to_string());
     }
@@ -244,12 +288,13 @@ pub fn manifest(entries: &BTreeMap<String, Vec<u8>>) -> Result<Manifest, Vec<Str
             if !matches!(file.mode.as_str(), "always" | "once") {
                 errors.push(format!("{at}: mode must be \"always\" or \"once\"."));
             }
+            let selectors = header.selectors();
             if let Some(selector) = &file.for_each
-                && !SELECTORS.contains(&selector.as_str())
+                && !selectors.contains(&selector.as_str())
             {
                 errors.push(format!(
                     "{at}: for_each \"{selector}\" is not one of {}.",
-                    SELECTORS.join(", ")
+                    selectors.join(", ")
                 ));
             }
             if let Some(condition) = &file.condition {
@@ -459,6 +504,35 @@ path = "a.txt"
         assert!(errors("nonsense = [", &[])[0].contains(MANIFEST));
         let zip = zip_files(&[("templates/a.tera", b"hi")]);
         assert!(read(&zip).unwrap_err()[0].contains("has no"));
+    }
+
+    #[test]
+    fn a_uml_generator_has_its_own_selectors() {
+        let uml = GOOD.replace("schema = 1", "schema = 1\nlanguage = \"uml\"");
+        let with = |manifest: &str, selector: &str| {
+            errors(
+                &manifest.replace(
+                    "path = \"a.txt\"",
+                    &format!("path = \"a.txt\"\nfor_each = \"{selector}\""),
+                ),
+                &[("templates/a.tera", "hi")],
+            )
+        };
+        assert!(with(&uml, "classes").is_empty());
+        assert!(with(&uml, "packages").is_empty());
+        assert!(with(&uml, "part_definitions")[0].contains("for_each"));
+        assert!(with(GOOD, "classes")[0].contains("for_each"));
+        let found = errors(
+            &GOOD.replace("schema = 1", "schema = 1\nlanguage = \"cobol\""),
+            &[("templates/a.tera", "hi")],
+        );
+        assert!(found[0].contains("generator.language"), "{found:?}");
+        let pack = read(&zip_files(&[
+            (MANIFEST, uml.as_bytes()),
+            ("templates/a.tera", b"hi"),
+        ]))
+        .unwrap();
+        assert_eq!(pack.manifest.generator.language(), "uml");
     }
 
     #[test]
