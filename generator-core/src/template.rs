@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 use tera::{Context, Kwargs, State, Tera, Value};
 
@@ -18,22 +18,28 @@ pub const MAX_FILES: usize = 2000;
 pub const MAX_OUTPUT_BYTES: usize = 20 * 1024 * 1024;
 /// The longest list `range` makes.
 const MAX_RANGE: i128 = 10_000;
+/// The most a file rule's `path` or `where` may print.
+pub const MAX_RULE_BYTES: usize = 4096;
+const _: () = assert!(MAX_RULE_BYTES == 4096);
+/// The most diagnostics a generation may report, and the longest message.
+pub const MAX_DIAGNOSTICS: usize = 500;
+pub const MAX_DIAGNOSTIC_BYTES: usize = 1024;
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct File {
     pub path: String,
     pub content: String,
     pub mode: String,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Diagnostic {
     pub severity: String,
     pub element: Option<String>,
     pub message: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Output {
     pub files: Vec<File>,
     pub diagnostics: Vec<Diagnostic>,
@@ -288,10 +294,16 @@ fn engine_with(
         }
         let message: &str = kwargs.must_get("message")?;
         let element = kwargs.get::<&Value>("element")?.and_then(element_id);
-        diagnostics.lock().expect("diagnostics").push(Diagnostic {
+        let mut diagnostics = diagnostics.lock().expect("diagnostics");
+        if diagnostics.len() >= MAX_DIAGNOSTICS {
+            return Err(tera::Error::message(format!(
+                "diagnostic: more than {MAX_DIAGNOSTICS} diagnostics"
+            )));
+        }
+        diagnostics.push(Diagnostic {
             severity: severity.to_string(),
             element,
-            message: message.to_string(),
+            message: cut(message, MAX_DIAGNOSTIC_BYTES).to_string(),
         });
         Ok::<&str, tera::Error>("")
     });
@@ -327,19 +339,27 @@ fn error_text(error: &tera::Error) -> String {
     text
 }
 
+/// `text` cut to at most `max` bytes, at a character boundary.
+fn cut(text: &str, max: usize) -> &str {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// A writer that refuses to go over the output budget.
 struct Budget<'a> {
     out: Vec<u8>,
     left: &'a mut usize,
+    /// What the error says when the budget runs out.
+    over: &'static str,
 }
 
 impl Write for Budget<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if buf.len() > *self.left {
-            return Err(std::io::Error::other(format!(
-                "the output is larger than {} MB",
-                MAX_OUTPUT_BYTES / 1024 / 1024
-            )));
+            return Err(std::io::Error::other(self.over));
         }
         *self.left -= buf.len();
         self.out.extend_from_slice(buf);
@@ -458,6 +478,22 @@ fn select<'a>(model: &'a Json, root: Option<&'a Json>, selector: &str) -> Vec<&'
     }
 }
 
+const OUTPUT_TOO_LARGE: &str = "the output is larger than 20 MB";
+const _: () = assert!(MAX_OUTPUT_BYTES == 20 * 1024 * 1024);
+
+/// A rule's `path` or `where`, rendered within [`MAX_RULE_BYTES`].
+fn render_rule(tera: &Tera, input: &str, context: &Context) -> Result<String, String> {
+    let mut left = MAX_RULE_BYTES;
+    let mut out = Budget {
+        out: Vec::new(),
+        left: &mut left,
+        over: "longer than 4096 bytes",
+    };
+    tera.render_str_to(input, context, false, &mut out)
+        .map_err(|e| error_text(&e))?;
+    String::from_utf8(out.out).map_err(|_| "not UTF-8".to_string())
+}
+
 /// Generates the files of a template pack from a generation model.
 /// Err: the generation failed (a template error, a bad path, a limit).
 pub fn generate(
@@ -504,20 +540,18 @@ pub fn generate(
                 context.insert("e", e);
             }
             if let Some(condition) = &rule.condition {
-                let kept = tera
-                    .render_str(
-                        &format!("{{% if {condition} %}}1{{% endif %}}"),
-                        &context,
-                        false,
-                    )
-                    .map_err(|e| format!("files[{i}].where: {}", error_text(&e)))?;
+                let kept = render_rule(
+                    &tera,
+                    &format!("{{% if {condition} %}}1{{% endif %}}"),
+                    &context,
+                )
+                .map_err(|e| format!("files[{i}].where: {e}"))?;
                 if kept != "1" {
                     continue;
                 }
             }
-            let path = tera
-                .render_str(&rule.path, &context, false)
-                .map_err(|e| format!("files[{i}].path: {}", error_text(&e)))?;
+            let path = render_rule(&tera, &rule.path, &context)
+                .map_err(|e| format!("files[{i}].path: {e}"))?;
             let path = path.trim().to_string();
             if path.is_empty() {
                 // The path's template left the file out.
@@ -533,6 +567,7 @@ pub fn generate(
             let mut out = Budget {
                 out: Vec::new(),
                 left: &mut left,
+                over: OUTPUT_TOO_LARGE,
             };
             tera.render_to(&rule.template, &context, &mut out)
                 .map_err(|e| format!("{path} ({}): {}", rule.template, error_text(&e)))?;
@@ -939,5 +974,52 @@ path = "traits/{{ e.name }}.txt"
         let output = generate(&pack, &model, &Map::new(), &about()).unwrap();
         let paths: Vec<&str> = output.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["a/Shape.txt", "a/Circle.txt", "traits/Shape.txt"]);
+    }
+
+    fn one_file(path: &str, condition: Option<&str>, template: &str) -> Pack {
+        let condition = condition
+            .map(|c| format!("where = \"{c}\"\n"))
+            .unwrap_or_default();
+        let manifest = format!(
+            "[generator]\nname = \"x\"\nversion = \"1.0.0\"\nkind = \"template\"\n\
+             description = \"x\"\nschema = 1\n\n[[files]]\nfor_each = \"elements\"\n\
+             {condition}template = \"t.tera\"\npath = \"{path}\"\n"
+        );
+        pack_with(&manifest, &[("templates/t.tera", template)]).unwrap()
+    }
+
+    #[test]
+    fn a_long_path_template_is_cut_off() {
+        let pack = one_file(
+            "{% for i in range(end=10000) %}{% for j in range(end=10000) %}aaaaaaaaaa{% endfor %}{% endfor %}",
+            None,
+            "x",
+        );
+        let error = generate(&pack, &model(), &Map::new(), &about()).unwrap_err();
+        assert!(error.contains("files[0].path"), "{error}");
+        assert!(error.contains("longer than"), "{error}");
+    }
+
+    #[test]
+    fn diagnostics_are_limited_in_number_and_length() {
+        let long = "a".repeat(5000);
+        let pack = one_file(
+            "{{ e.id }}.txt",
+            None,
+            &format!("{{{{ diagnostic(severity='info', message='{long}') }}}}"),
+        );
+        let output = generate(&pack, &model(), &Map::new(), &about()).unwrap();
+        assert_eq!(output.diagnostics.len(), 5);
+        assert!(output.diagnostics[0].message.len() <= MAX_DIAGNOSTIC_BYTES);
+        let pack = one_file(
+            "{{ e.id }}.txt",
+            None,
+            "{% for i in range(end=10000) %}{{ diagnostic(severity='info', message='m') }}{% endfor %}",
+        );
+        let error = generate(&pack, &model(), &Map::new(), &about()).unwrap_err();
+        assert!(
+            error.contains(&format!("more than {MAX_DIAGNOSTICS} diagnostics")),
+            "{error}"
+        );
     }
 }
