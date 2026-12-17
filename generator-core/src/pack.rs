@@ -13,6 +13,11 @@ pub const MANIFEST: &str = "architecttree-generator.toml";
 /// A template pack's size, zipped and unzipped.
 pub const MAX_PACK_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_TEMPLATES: usize = 200;
+/// The most entries a pack's zip may hold, and file rules and options its
+/// manifest may hold.
+pub const MAX_ZIP_ENTRIES: usize = 500;
+pub const MAX_FILE_RULES: usize = 100;
+pub const MAX_OPTIONS: usize = 50;
 /// The generation model schema versions this server can give.
 pub const SCHEMA_VERSIONS: [i64; 1] = [crate::SCHEMA_VERSION];
 
@@ -143,8 +148,7 @@ pub fn valid_name(name: &str) -> bool {
 /// taken off (`my-gen/architecttree-generator.toml`). Directories are left
 /// out; a path that leaves the archive is an error.
 pub fn unzip(bytes: &[u8], max: usize) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Not a zip file: {e}"))?;
+    let mut archive = open(bytes)?;
     let mut entries = BTreeMap::new();
     let mut total = 0usize;
     for i in 0..archive.len() {
@@ -194,6 +198,58 @@ pub fn unzip(bytes: &[u8], max: usize) -> Result<BTreeMap<String, Vec<u8>>, Stri
     Ok(entries)
 }
 
+/// A zip archive of at most [`MAX_ZIP_ENTRIES`] entries.
+fn open(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
+    let archive =
+        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Not a zip file: {e}"))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!("The zip has more than {MAX_ZIP_ENTRIES} entries."));
+    }
+    Ok(archive)
+}
+
+/// The first of `names` that the zip holds (at its top, or in a single top
+/// folder with the manifest, as [`unzip`] reads it), unzipped alone: at
+/// most `max` bytes.
+pub fn unzip_one(bytes: &[u8], names: &[&str], max: usize) -> Result<Option<Vec<u8>>, String> {
+    let mut archive = open(bytes)?;
+    let paths: Vec<String> = archive
+        .file_names()
+        .map(|n| n.map(|n| n.replace('\\', "/")))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("Cannot read the zip: {e}"))?;
+    let prefix = if paths.iter().any(|p| p == MANIFEST) {
+        String::new()
+    } else {
+        let found: Vec<&String> = paths
+            .iter()
+            .filter(|p| p.ends_with(&format!("/{MANIFEST}")) && p.matches('/').count() == 1)
+            .collect();
+        match found.as_slice() {
+            [path] => path.trim_end_matches(MANIFEST).to_string(),
+            _ => String::new(),
+        }
+    };
+    for name in names {
+        let path = format!("{prefix}{name}");
+        if !paths.contains(&path) {
+            continue;
+        }
+        let file = archive
+            .by_name(&path)
+            .map_err(|e| format!("Cannot read the zip: {e}"))?;
+        let mut content = Vec::new();
+        file.take(max as u64 + 1)
+            .read_to_end(&mut content)
+            .map_err(|e| format!("{path}: {e}"))?;
+        if content.len() > max {
+            return Err(format!("{path} is larger than {max} bytes."));
+        }
+        return Ok(Some(content));
+    }
+    Ok(None)
+}
+
 /// The manifest of a pack's entries, checked. Errors are messages naming
 /// what is wrong.
 pub fn manifest(entries: &BTreeMap<String, Vec<u8>>) -> Result<Manifest, Vec<String>> {
@@ -237,7 +293,15 @@ pub fn manifest(entries: &BTreeMap<String, Vec<u8>>) -> Result<Manifest, Vec<Str
         errors.push("generator.description is longer than 1000 characters.".to_string());
     }
     let mut names = HashSet::new();
-    for option in &manifest.options {
+    if manifest.files.len() > MAX_FILE_RULES {
+        errors.push(format!(
+            "The manifest has more than {MAX_FILE_RULES} file rules."
+        ));
+    }
+    if manifest.options.len() > MAX_OPTIONS {
+        errors.push(format!("The manifest has more than {MAX_OPTIONS} options."));
+    }
+    for option in manifest.options.iter().take(MAX_OPTIONS) {
         if !names.insert(option.name.as_str()) {
             errors.push(format!("Option \"{}\" is defined twice.", option.name));
         }
@@ -557,5 +621,52 @@ path = "a.txt"
         let zip = zip_files(&[("a", &big)]);
         assert!(unzip(&zip, 1000).unwrap_err().contains("larger"));
         assert!(unzip(b"not a zip", 1000).is_err());
+    }
+
+    #[test]
+    fn zips_with_too_many_entries_are_refused() {
+        let names: Vec<String> = (0..=MAX_ZIP_ENTRIES).map(|i| format!("f{i}")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        let error = unzip(&zip_files(&files), MAX_PACK_BYTES).unwrap_err();
+        assert!(error.contains("more than"), "{error}");
+        let error = unzip_one(&zip_files(&files), &["f1"], MAX_PACK_BYTES).unwrap_err();
+        assert!(error.contains("more than"), "{error}");
+    }
+
+    #[test]
+    fn one_entry_is_taken_out_also_inside_a_top_folder() {
+        let zip = zip_files(&[(MANIFEST, b"m"), ("generator.wasm", b"w"), ("x", b"x")]);
+        assert_eq!(
+            unzip_one(&zip, &["generator.wasm"], 100).unwrap(),
+            Some(b"w".to_vec())
+        );
+        assert_eq!(unzip_one(&zip, &["nope"], 100).unwrap(), None);
+        let zip = zip_files(&[
+            ("top/architecttree-generator.toml", b"m"),
+            ("top/behavior.wasm", b"b"),
+        ]);
+        assert_eq!(
+            unzip_one(&zip, &["generator.wasm", "behavior.wasm"], 100).unwrap(),
+            Some(b"b".to_vec())
+        );
+        let zip = zip_files(&[(MANIFEST, b"m"), ("generator.wasm", &[0u8; 200])]);
+        assert!(unzip_one(&zip, &["generator.wasm"], 100).is_err());
+    }
+
+    #[test]
+    fn manifests_with_too_many_rules_or_options_are_refused() {
+        let rules =
+            "[[files]]\ntemplate = \"a.tera\"\npath = \"a.txt\"\n".repeat(MAX_FILE_RULES + 1);
+        let manifest = GOOD.replace(
+            "[[files]]\ntemplate = \"a.tera\"\npath = \"a.txt\"\n",
+            &rules,
+        );
+        let found = errors(&manifest, &[("templates/a.tera", "hi")]);
+        assert!(found.iter().any(|e| e.contains("file rules")), "{found:?}");
+        let options: String = (0..=MAX_OPTIONS)
+            .map(|i| format!("[[options]]\nname = \"o{i}\"\ntype = \"string\"\n"))
+            .collect();
+        let found = errors(&format!("{GOOD}\n{options}"), &[("templates/a.tera", "hi")]);
+        assert!(found.iter().any(|e| e.contains("options")), "{found:?}");
     }
 }
