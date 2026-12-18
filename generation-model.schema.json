@@ -181,7 +181,16 @@
         "part": {"type": ["string", "null"]},
         "partId": {"type": ["string", "null"]},
         "port": {"type": ["string", "null"]},
-        "portId": {"type": ["string", "null"]}
+        "portId": {"type": ["string", "null"]},
+        "path": {
+          "description": "When the port is deeper inside the part (a feature chain part.inner.port): the parts between, outermost first.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "id"],
+            "properties": {"name": {"type": "string"}, "id": {"type": "string"}}
+          }
+        }
       }
     }
   }
