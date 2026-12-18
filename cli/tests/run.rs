@@ -104,7 +104,15 @@ fn writing_keeps_once_files_and_refuses_paths_outside() {
             .starts_with("# DroneSystem")
     );
 
-    for bad in ["../x.txt", "/etc/x", "a/../../x", "", "a\\b"] {
+    // .architecttree/ is where the zip's record goes, as on the server.
+    for bad in [
+        "../x.txt",
+        "/etc/x",
+        "a/../../x",
+        "",
+        "a\\b",
+        ".architecttree/generated.json",
+    ] {
         let mut output = output.clone();
         output.files[0].path = bad.to_string();
         let error = write_into(&output, &dir).unwrap_err();

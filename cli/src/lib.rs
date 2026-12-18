@@ -216,10 +216,12 @@ fn trap_message(error: &wasmtime::Error) -> String {
 }
 
 /// A generated file's path: relative, `/`-separated, staying in the
-/// output folder.
+/// output folder, and not under `.architecttree/` (where the server's zip
+/// keeps its record).
 pub fn check_path(path: &str) -> Result<(), String> {
     let bad = path.is_empty()
         || path.len() > 400
+        || path.starts_with(".architecttree/")
         || path.contains('\\')
         || path.contains(':')
         || path.contains('\0')
