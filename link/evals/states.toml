@@ -1,0 +1,171 @@
+# States: state defs, states, transitions, the initial state, nested
+# states.
+
+[[case]]
+id = "sm-basic"
+start = "package Lamp { state def LampStates; }"
+ja = "LampStates に状態 off と on を作り、off から on への遷移を足してください。"
+en = "Add the states off and on to LampStates, and a transition from off to on."
+reference = """
+package Lamp {
+    state def LampStates {
+        state off;
+        state on;
+        transition first off then on;
+    }
+}
+"""
+elements = [
+  { type = "StateUsage", name = "off", owner = "LampStates" },
+  { type = "StateUsage", name = "on", owner = "LampStates" },
+]
+relationships = [{ type = "TransitionUsage", source = "off", target = "on" }]
+
+[[case]]
+id = "sm-back"
+start = """
+package Lamp {
+    state def LampStates {
+        state off;
+        state on;
+        transition first off then on;
+    }
+}
+"""
+ja = "LampStates で、on から off にも戻れる遷移を足してください。"
+en = "In LampStates, add a transition back from on to off."
+reference = """
+package Lamp {
+    state def LampStates {
+        state off;
+        state on;
+        transition first off then on;
+        transition first on then off;
+    }
+}
+"""
+relationships = [{ type = "TransitionUsage", source = "on", target = "off" }]
+
+[[case]]
+id = "sm-initial"
+start = """
+package Lamp {
+    state def LampStates {
+        state off;
+        state on;
+        transition first off then on;
+    }
+}
+"""
+ja = "LampStates の初期状態を off にしてください。"
+en = "Make off the initial state of LampStates."
+reference = """
+package Lamp {
+    state def LampStates {
+        entry; then off;
+        state off;
+        state on;
+        transition first off then on;
+    }
+}
+"""
+relationships = [{ type = "SuccessionAsUsage", target = "off" }]
+
+[[case]]
+id = "sm-nested"
+start = """
+package Lamp {
+    state def LampStates {
+        state off;
+        state on;
+    }
+}
+"""
+ja = "状態 on の中に、状態 dim と bright を作ってください。"
+en = "Inside the state on, make the states dim and bright."
+reference = """
+package Lamp {
+    state def LampStates {
+        state off;
+        state on {
+            state dim;
+            state bright;
+        }
+    }
+}
+"""
+elements = [
+  { type = "StateUsage", name = "dim", owner = "on" },
+  { type = "StateUsage", name = "bright", owner = "on" },
+]
+
+[[case]]
+id = "sm-usage"
+start = "package Lamp { state def LampStates; part def Lamp; }"
+ja = "part def Lamp に、LampStates 型の状態 lampStates を持たせてください。"
+en = "Give the part def Lamp a state lampStates of type LampStates."
+reference = "package Lamp { state def LampStates; part def Lamp { state lampStates : LampStates; } }"
+elements = [
+  { type = "StateUsage", name = "lampStates", owner = "Lamp", typed_by = "LampStates" },
+]
+
+[[case]]
+id = "sm-door"
+ja = "パッケージ Door に state def DoorStates を作り、状態 closed、open、locked と、遷移 closed→open、open→closed、closed→locked、locked→closed を作ってください。"
+en = "Make a package Door with a state def DoorStates that has the states closed, open and locked, and the transitions closed to open, open to closed, closed to locked and locked to closed."
+reference = """
+package Door {
+    state def DoorStates {
+        state closed;
+        state open;
+        state locked;
+        transition first closed then open;
+        transition first open then closed;
+        transition first closed then locked;
+        transition first locked then closed;
+    }
+}
+"""
+elements = [
+  { type = "StateDefinition", name = "DoorStates", owner = "Door" },
+  { type = "StateUsage", name = "closed", owner = "DoorStates" },
+  { type = "StateUsage", name = "open", owner = "DoorStates" },
+  { type = "StateUsage", name = "locked", owner = "DoorStates" },
+]
+relationships = [
+  { type = "TransitionUsage", source = "closed", target = "open" },
+  { type = "TransitionUsage", source = "open", target = "closed" },
+  { type = "TransitionUsage", source = "closed", target = "locked" },
+  { type = "TransitionUsage", source = "locked", target = "closed" },
+]
+
+[[case]]
+id = "sm-traffic"
+start = """
+package Traffic {
+    state def LightStates {
+        state red;
+        state green;
+        state yellow;
+    }
+}
+"""
+ja = "LightStates に、red→green→yellow→red の順に巡る遷移を足してください。"
+en = "Add transitions to LightStates that go round red, green, yellow and back to red."
+reference = """
+package Traffic {
+    state def LightStates {
+        state red;
+        state green;
+        state yellow;
+        transition first red then green;
+        transition first green then yellow;
+        transition first yellow then red;
+    }
+}
+"""
+relationships = [
+  { type = "TransitionUsage", source = "red", target = "green" },
+  { type = "TransitionUsage", source = "green", target = "yellow" },
+  { type = "TransitionUsage", source = "yellow", target = "red" },
+]

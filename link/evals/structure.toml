@@ -1,0 +1,138 @@
+# Structure: part defs and parts, attributes, ports, connections,
+# specialization.
+
+[[case]]
+id = "st-motor"
+start = "package Robot { part def Robot; }"
+ja = "Robot パッケージに Motor という part def を作り、Robot に Motor 型の part motor を持たせてください。"
+en = "In the Robot package, add a part def Motor, and give Robot a part motor of type Motor."
+reference = "package Robot { part def Motor; part def Robot { part motor : Motor; } }"
+elements = [
+  { type = "PartDefinition", name = "Motor" },
+  { type = "PartUsage", name = "motor", owner = "Robot", typed_by = "Motor" },
+]
+
+[[case]]
+id = "st-wheels"
+start = "package Vehicles { part def Car; part def Wheel; }"
+ja = "Car に Wheel 型の part wheels を 4 つ（多重度 4）持たせてください。"
+en = "Give Car a part wheels of type Wheel with multiplicity 4."
+reference = "package Vehicles { part def Car { part wheels : Wheel [4]; } part def Wheel; }"
+elements = [
+  { type = "PartUsage", name = "wheels", owner = "Car", typed_by = "Wheel", properties = { multiplicity = "4" } },
+]
+
+[[case]]
+id = "st-attributes"
+start = "package Power { part def Battery; }"
+ja = "Battery に Real 型の属性 capacity と voltage を足してください。"
+en = "Add the attributes capacity and voltage, both of type Real, to Battery."
+reference = "package Power { part def Battery { attribute capacity : Real; attribute voltage : Real; } }"
+elements = [
+  { type = "AttributeUsage", name = "capacity", owner = "Battery" },
+  { type = "AttributeUsage", name = "voltage", owner = "Battery" },
+]
+
+[[case]]
+id = "st-ports"
+start = "package Drone { part def Battery; part def Motor; }"
+ja = "port def Power を作り、Battery に Power 型の port powerOut を、Motor に Power 型の port powerIn を付けてください。"
+en = "Make a port def Power. Give Battery a port powerOut of type Power and Motor a port powerIn of type Power."
+reference = "package Drone { port def Power; part def Battery { port powerOut : Power; } part def Motor { port powerIn : Power; } }"
+elements = [
+  { type = "PortDefinition", name = "Power" },
+  { type = "PortUsage", name = "powerOut", owner = "Battery", typed_by = "Power" },
+  { type = "PortUsage", name = "powerIn", owner = "Motor", typed_by = "Power" },
+]
+
+[[case]]
+id = "st-connect"
+start = """
+package Drone {
+    port def Power;
+    part def Battery { port powerOut : Power; }
+    part def Motor { port powerIn : Power; }
+    part def Drone {
+        part battery : Battery;
+        part motor : Motor;
+    }
+}
+"""
+ja = "Drone の中で、battery の powerOut と motor の powerIn を接続（connect）してください。"
+en = "Inside Drone, connect battery's powerOut to motor's powerIn."
+reference = """
+package Drone {
+    port def Power;
+    part def Battery { port powerOut : Power; }
+    part def Motor { port powerIn : Power; }
+    part def Drone {
+        part battery : Battery;
+        part motor : Motor;
+        connect battery.powerOut to motor.powerIn;
+    }
+}
+"""
+relationships = [
+  { type = "ConnectionUsage", source = "powerOut", source_via = "battery", target = "powerIn", target_via = "motor" },
+]
+
+[[case]]
+id = "st-specialize"
+start = "package V { part def Vehicle; part def Car; part def Truck; }"
+ja = "Car と Truck を、どちらも Vehicle の特化（specialization）にしてください。"
+en = "Make Car and Truck both specializations of Vehicle."
+reference = "package V { part def Vehicle; part def Car :> Vehicle; part def Truck :> Vehicle; }"
+relationships = [
+  { type = "Specialization", source = "Car", target = "Vehicle" },
+  { type = "Specialization", source = "Truck", target = "Vehicle" },
+]
+
+[[case]]
+id = "st-system"
+ja = "パッケージ HomeRobot を作り、part def Base、Arm、Camera と、それぞれを part base、arm、camera として持つ part def HomeRobot を作ってください。"
+en = "Make a package HomeRobot with part defs Base, Arm and Camera, and a part def HomeRobot that has them as parts base, arm and camera."
+reference = """
+package HomeRobot {
+    part def Base;
+    part def Arm;
+    part def Camera;
+    part def HomeRobot {
+        part base : Base;
+        part arm : Arm;
+        part camera : Camera;
+    }
+}
+"""
+elements = [
+  { type = "Package", name = "HomeRobot" },
+  { type = "PartDefinition", name = "Base", owner = "HomeRobot" },
+  { type = "PartDefinition", name = "Arm", owner = "HomeRobot" },
+  { type = "PartDefinition", name = "Camera", owner = "HomeRobot" },
+  { type = "PartUsage", name = "base", owner = "HomeRobot", typed_by = "Base" },
+  { type = "PartUsage", name = "arm", owner = "HomeRobot", typed_by = "Arm" },
+  { type = "PartUsage", name = "camera", owner = "HomeRobot", typed_by = "Camera" },
+]
+
+[[case]]
+id = "st-joints"
+start = "package Mechanics { part def Arm; part def Joint; }"
+ja = "Arm に Joint 型の part を 2 つ、shoulder と elbow という名前で持たせてください。"
+en = "Give Arm two parts of type Joint, named shoulder and elbow."
+reference = "package Mechanics { part def Arm { part shoulder : Joint; part elbow : Joint; } part def Joint; }"
+elements = [
+  { type = "PartUsage", name = "shoulder", owner = "Arm", typed_by = "Joint" },
+  { type = "PartUsage", name = "elbow", owner = "Arm", typed_by = "Joint" },
+]
+
+[[case]]
+id = "st-enum"
+start = "package Lights { part def Lamp; }"
+ja = "enum def Color を作り、値 red、green、blue を持たせてください。"
+en = "Make an enum def Color with the values red, green and blue."
+reference = "package Lights { part def Lamp; enum def Color { enum red; enum green; enum blue; } }"
+elements = [
+  { type = "EnumerationDefinition", name = "Color" },
+  { name = "red", owner = "Color" },
+  { name = "green", owner = "Color" },
+  { name = "blue", owner = "Color" },
+]

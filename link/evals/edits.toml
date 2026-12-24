@@ -1,0 +1,86 @@
+# Changing what is there: rename, delete, move, retype, properties.
+
+[[case]]
+id = "ed-rename-def"
+start = "package Robot { part def Motor; part def Robot { part motor : Motor; } }"
+ja = "part def Motor の名前を Actuator に変えてください。"
+en = "Rename the part def Motor to Actuator."
+reference = "package Robot { part def Actuator; part def Robot { part motor : Actuator; } }"
+elements = [
+  { type = "PartDefinition", name = "Actuator" },
+  { type = "PartUsage", name = "motor", owner = "Robot", typed_by = "Actuator" },
+]
+absent = [{ type = "PartDefinition", name = "Motor" }]
+
+[[case]]
+id = "ed-rename-usage"
+start = "package Robot { part def Motor; part def Robot { part motor : Motor; } }"
+ja = "Robot の part motor の名前を mainMotor に変えてください。"
+en = "Rename Robot's part motor to mainMotor."
+reference = "package Robot { part def Motor; part def Robot { part mainMotor : Motor; } }"
+elements = [
+  { type = "PartUsage", name = "mainMotor", owner = "Robot", typed_by = "Motor" },
+]
+absent = [{ type = "PartUsage", name = "motor" }]
+
+[[case]]
+id = "ed-delete-def"
+start = "package Robot { part def Motor; part def Camera; part def Robot { part motor : Motor; } }"
+ja = "使われていない part def Camera を削除してください。"
+en = "Delete the unused part def Camera."
+reference = "package Robot { part def Motor; part def Robot { part motor : Motor; } }"
+elements = [{ type = "PartDefinition", name = "Motor" }]
+absent = [{ type = "PartDefinition", name = "Camera" }]
+
+[[case]]
+id = "ed-delete-usage"
+start = "package Robot { part def Motor; part def Camera; part def Robot { part motor : Motor; part camera : Camera; } }"
+ja = "Robot から part camera を取り除いてください（part def Camera は残します）。"
+en = "Remove the part camera from Robot (keep the part def Camera)."
+reference = "package Robot { part def Motor; part def Camera; part def Robot { part motor : Motor; } }"
+elements = [
+  { type = "PartDefinition", name = "Camera" },
+  { type = "PartUsage", name = "motor", owner = "Robot" },
+]
+absent = [{ type = "PartUsage", name = "camera" }]
+
+[[case]]
+id = "ed-move"
+start = "package Sensors { part def Lidar; } package Actuators { part def Lidar2; part def Sensor; }"
+ja = "part def Sensor をパッケージ Actuators からパッケージ Sensors に移してください。"
+en = "Move the part def Sensor from the package Actuators to the package Sensors."
+reference = "package Sensors { part def Lidar; part def Sensor; } package Actuators { part def Lidar2; }"
+elements = [{ type = "PartDefinition", name = "Sensor", owner = "Sensors" }]
+absent = [{ type = "PartDefinition", name = "Sensor", owner = "Actuators" }]
+
+[[case]]
+id = "ed-retype"
+start = "package Robot { part def Motor; part def Servo; part def Robot { part motor : Motor; } }"
+ja = "Robot の part motor の型を Motor から Servo に変えてください。"
+en = "Change the type of Robot's part motor from Motor to Servo."
+reference = "package Robot { part def Motor; part def Servo; part def Robot { part motor : Servo; } }"
+elements = [
+  { type = "PartUsage", name = "motor", owner = "Robot", typed_by = "Servo" },
+]
+absent = [{ type = "PartUsage", name = "motor", typed_by = "Motor" }]
+
+[[case]]
+id = "ed-multiplicity"
+start = "package Vehicles { part def Wheel; part def Truck { part wheels : Wheel [4]; } }"
+ja = "Truck の wheels の多重度を 4 から 6 に変えてください。"
+en = "Change the multiplicity of Truck's wheels from 4 to 6."
+reference = "package Vehicles { part def Wheel; part def Truck { part wheels : Wheel [6]; } }"
+elements = [
+  { type = "PartUsage", name = "wheels", owner = "Truck", properties = { multiplicity = "6" } },
+]
+absent = [{ type = "PartUsage", name = "wheels", properties = { multiplicity = "4" } }]
+
+[[case]]
+id = "ed-abstract"
+start = "package V { part def Vehicle; part def Car :> Vehicle; }"
+ja = "part def Vehicle を抽象（abstract）にしてください。"
+en = "Make the part def Vehicle abstract."
+reference = "package V { abstract part def Vehicle; part def Car :> Vehicle; }"
+elements = [
+  { type = "PartDefinition", name = "Vehicle", properties = { isAbstract = true } },
+]

@@ -115,6 +115,49 @@ It is read-only like the WebSocket: start it with `--allow-write`, or
 `--write-topic NAME`, before letting Claude write. Only the protocol goes to
 stdout; messages for you go to stderr.
 
+## Measure a local model (Ollama)
+
+`architecttree-link eval` measures how well a language model on your own
+machine ([Ollama](https://ollama.com)) works ArchitectTree models through
+the server's MCP. Each case of the evaluation set (`evals/*.toml`, 60
+requests in Japanese and English: structure, requirements, use cases,
+states, actions, changes, questions and SysML text) gets a fresh private
+project; the model is given the tools and a short SysML v2 guide, and the
+model it leaves is checked with `read_model` and `validate_model`. Nothing
+goes to the model but from this machine: Ollama stays on `127.0.0.1`, and
+the agent reaches the server outward with your token.
+
+```sh
+ollama pull qwen3:30b                        # any model with tool calling
+export ARCHITECTTREE_TOKEN=atp_...           # a personal access token, write scope
+architecttree-link eval --model qwen3:30b    # the development stack at localhost:5173
+architecttree-link eval --model qwen3:30b --repeat 3 --lang ja,en --out results/qwen3-30b
+```
+
+| Option | |
+|---|---|
+| `--model NAME` | The model, as `ollama list` names it |
+| `--profile modeling\|full` | The tools offered: `modeling` (`list_projects`, `read_model`, `edit_model`, `import_sysml`, `validate_model`, the default) or all of them |
+| `--lang ja,en` | The languages of the requests (default `ja`) |
+| `--repeat N` | Runs each case N times, to see how much results vary (default 1) |
+| `--only TEXT` | Only cases whose category or id contains TEXT (repeatable), such as `--only states` |
+| `--server URL` | The ArchitectTree server (default `http://localhost:5173`, the development stack) |
+| `--owner NAME` | The user or organization that owns the projects made (default: the token's user) |
+| `--num-ctx N` | The context length (default 32768: Ollama's own default cuts the tool definitions without saying so) |
+| `--temperature T` | The sampling temperature (default: the model's) |
+| `--max-turns N` | The most model answers in one conversation (default 24) |
+| `--cases DIR` | A folder of case files instead of the built-in cases |
+| `--out DIR` | Where `report.md` and `report.json` go (default `eval-results/<run>-<model>`) |
+| `--check-cases` | Checks the cases themselves, with no model: every start imports, every reference passes and no start passes on its own |
+
+The report gives, by category, the pass rate, the tool calls the model got
+wrong (unknown tools, arguments that do not fit), tool calls a case,
+conversations cut short, seconds a case, tokens a second, and the memory
+the model took; `report.json` keeps every conversation's tool calls. Each
+run makes `cases × languages × rounds` projects named `<run>-<case>-<lang><round>`:
+run it on the development stack (no quotas there), or on a server where
+`--owner` is an organization made for it.
+
 ## Safety
 
 - It listens on 127.0.0.1 only, never on the network.

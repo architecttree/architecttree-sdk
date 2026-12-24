@@ -1,0 +1,112 @@
+# Use cases: use case defs, their subject and actors, include,
+# specialization.
+
+[[case]]
+id = "uc-basic"
+start = "package Shop { part def Customer; part def Store; }"
+ja = "use case def BuyItem を作ってください。主体（subject）は Store 型の store、アクターは Customer 型の customer です。"
+en = "Make a use case def BuyItem whose subject is store of type Store and whose actor is customer of type Customer."
+reference = """
+package Shop {
+    part def Customer;
+    part def Store;
+    use case def BuyItem {
+        subject store : Store;
+        actor customer : Customer;
+    }
+}
+"""
+elements = [
+  { type = "UseCaseDefinition", name = "BuyItem" },
+  { type = "PartUsage", name = "store", owner = "BuyItem", typed_by = "Store", properties = { role = "subject" } },
+  { type = "PartUsage", name = "customer", owner = "BuyItem", typed_by = "Customer", properties = { role = "actor" } },
+]
+
+[[case]]
+id = "uc-include"
+start = """
+package Shop {
+    use case def Pay;
+    use case pay : Pay;
+    use case def BuyItem;
+}
+"""
+ja = "BuyItem が use case pay を含む（include）ようにしてください。"
+en = "Make BuyItem include the use case pay."
+reference = """
+package Shop {
+    use case def Pay;
+    use case pay : Pay;
+    use case def BuyItem {
+        include pay;
+    }
+}
+"""
+relationships = [{ type = "IncludeUseCaseUsage", source = "BuyItem", target = "pay" }]
+
+[[case]]
+id = "uc-actors"
+start = "package EV { part def Driver; part def Operator; use case def Charge; }"
+ja = "use case def Charge に、Driver 型のアクター driver と Operator 型のアクター operator を足してください。"
+en = "Add to the use case def Charge an actor driver of type Driver and an actor operator of type Operator."
+reference = """
+package EV {
+    part def Driver;
+    part def Operator;
+    use case def Charge {
+        actor driver : Driver;
+        actor operator : Operator;
+    }
+}
+"""
+elements = [
+  { type = "PartUsage", name = "driver", owner = "Charge", typed_by = "Driver", properties = { role = "actor" } },
+  { type = "PartUsage", name = "operator", owner = "Charge", typed_by = "Operator", properties = { role = "actor" } },
+]
+
+[[case]]
+id = "uc-library"
+ja = "パッケージ Library を作り、part def Member と、Member 型のアクター member を持つ use case def BorrowBook を作ってください。"
+en = "Make a package Library with a part def Member and a use case def BorrowBook that has an actor member of type Member."
+reference = """
+package Library {
+    part def Member;
+    use case def BorrowBook {
+        actor member : Member;
+    }
+}
+"""
+elements = [
+  { type = "Package", name = "Library" },
+  { type = "PartDefinition", name = "Member", owner = "Library" },
+  { type = "UseCaseDefinition", name = "BorrowBook", owner = "Library" },
+  { type = "PartUsage", name = "member", owner = "BorrowBook", typed_by = "Member", properties = { role = "actor" } },
+]
+
+[[case]]
+id = "uc-specialize"
+start = "package Shop { use case def Pay; use case def PayByCard; }"
+ja = "PayByCard を Pay の特化（specialization）にしてください。"
+en = "Make PayByCard a specialization of Pay."
+reference = "package Shop { use case def Pay; use case def PayByCard :> Pay; }"
+relationships = [{ type = "Specialization", source = "PayByCard", target = "Pay" }]
+
+[[case]]
+id = "uc-usage"
+start = "package App { use case def Login; }"
+ja = "パッケージ App に、Login 型の use case login を作ってください。"
+en = "In the package App, make a use case login of type Login."
+reference = "package App { use case def Login; use case login : Login; }"
+elements = [
+  { type = "UseCaseUsage", name = "login", owner = "App", typed_by = "Login" },
+]
+
+[[case]]
+id = "uc-passengers"
+start = "package Bus { part def Person; part def Bus; use case def Ride { subject bus : Bus; } }"
+ja = "Ride に、Person 型のアクター passengers を多重度 0..40 で足してください。"
+en = "Add to Ride an actor passengers of type Person with multiplicity 0..40."
+reference = "package Bus { part def Person; part def Bus; use case def Ride { subject bus : Bus; actor passengers : Person [0..40]; } }"
+elements = [
+  { type = "PartUsage", name = "passengers", owner = "Ride", typed_by = "Person", properties = { role = "actor", multiplicity = "0..40" } },
+]

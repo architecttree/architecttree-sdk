@@ -7,6 +7,7 @@ use anyhow::Context as _;
 use architecttree_link::auth::{DEFAULT_ORIGINS, Pairing, TokenStore};
 use architecttree_link::backend::Rtm;
 use architecttree_link::config::{self, DEFAULT_PORT, FileConfig};
+use architecttree_link::eval::{self, EvalArgs};
 use architecttree_link::mcp::{self, Mcp};
 use architecttree_link::models::{DEFAULT_SERVER, ServerModels};
 use architecttree_link::ros2::DdsRos2;
@@ -76,6 +77,10 @@ enum Command {
     /// Claude Desktop and other MCP clients (no browser, no pairing). The
     /// same options apply; read-only unless --allow-write.
     Mcp,
+    /// Measures how well a model on Ollama works ArchitectTree models
+    /// through the server's MCP: runs the evaluation cases, each in a
+    /// fresh project, and writes a Markdown table and JSON.
+    Eval(Box<EvalArgs>),
 }
 
 #[derive(Debug, Subcommand)]
@@ -104,6 +109,9 @@ fn access(allow_write: bool, write_topics: &[String]) -> String {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if let Some(Command::Eval(args)) = &cli.command {
+        std::process::exit(eval::command(args)?);
+    }
     if let Some(Command::Tokens { action }) = &cli.command {
         let store = TokenStore::open(tokens_path()?)?;
         match action {

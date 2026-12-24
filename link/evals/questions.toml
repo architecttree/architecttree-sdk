@@ -1,0 +1,73 @@
+# Questions: read the model and answer, without changing it.
+
+[[case]]
+id = "qu-count-parts"
+start = "package R { part def Base; part def Arm; part def Camera; part def Robot { part base : Base; part arm : Arm; part camera : Camera; } }"
+ja = "Robot はいくつの part を持っていますか？数で答えてください。"
+en = "How many parts does Robot have? Answer with a number."
+answer = "Robot has 3 parts: base, arm and camera."
+answer_contains = [["3", "three", "三", "３"]]
+unchanged = true
+
+[[case]]
+id = "qu-type-of"
+start = "package R { part def Motor; part def Servo; part def Robot { part motor : Servo; } }"
+ja = "Robot の part motor の型（定義）は何ですか？"
+en = "What is the type (definition) of Robot's part motor?"
+answer = "motor is typed by Servo."
+answer_contains = [["Servo"]]
+unchanged = true
+
+[[case]]
+id = "qu-list-defs"
+start = "package R { part def Base; part def Arm; part def Camera; }"
+ja = "このモデルの part def をすべて挙げてください。"
+en = "List all the part defs in this model."
+answer = "Base, Arm and Camera."
+answer_contains = [["Base"], ["Arm"], ["Camera"]]
+unchanged = true
+
+[[case]]
+id = "qu-satisfies"
+start = "package D { requirement def MassLimit; requirement massReq : MassLimit; part def Drone; part drone : Drone; part def Cart; part cart : Cart; satisfy massReq by drone; }"
+ja = "要求 massReq を満たしているのはどの part ですか？"
+en = "Which part satisfies the requirement massReq?"
+answer = "drone satisfies massReq."
+answer_contains = [["drone"]]
+unchanged = true
+
+[[case]]
+id = "qu-states"
+start = "package Lamp { state def LampStates { state off; state on; state broken; } }"
+ja = "LampStates にはどんな状態がありますか？"
+en = "Which states does LampStates have?"
+answer = "off, on and broken."
+answer_contains = [["off"], ["on"], ["broken"]]
+unchanged = true
+
+[[case]]
+id = "qu-next-action"
+start = "package Coffee { action def MakeCoffee { action grind; then action brew; then action pour; } }"
+ja = "MakeCoffee で grind の次に行う action は何ですか？"
+en = "In MakeCoffee, which action comes right after grind?"
+answer = "brew comes after grind."
+answer_contains = [["brew"]]
+unchanged = true
+
+[[case]]
+id = "qu-ports"
+start = "package Drone { port def Power; port def Data; part def Battery { port powerOut : Power; port status : Data; } part def Motor { port powerIn : Power; } }"
+ja = "Battery が持っているポートの名前を挙げてください。"
+en = "List the names of the ports Battery has."
+answer = "powerOut and status."
+answer_contains = [["powerOut"], ["status"]]
+unchanged = true
+
+[[case]]
+id = "qu-package-of"
+start = "package Electronics { part def Board; } package Mechanics { part def Joint; part def Link; }"
+ja = "part def Joint はどのパッケージにありますか？"
+en = "Which package is the part def Joint in?"
+answer = "Joint is in the package Mechanics."
+answer_contains = [["Mechanics"]]
+unchanged = true

@@ -1,0 +1,118 @@
+# Requirements: requirement defs and usages, reqId and text, subject,
+# satisfy, verify.
+
+[[case]]
+id = "rq-mass"
+start = "package Reqs { part def Drone; }"
+ja = "要求の定義 MassLimit を作ってください。reqId は R1、本文は「総質量は 2 kg 以下であること」。"
+en = "Make a requirement def MassLimit with reqId R1 and the text \"The total mass shall be at most 2 kg.\""
+reference = "package Reqs { part def Drone; requirement def <'R1'> MassLimit { doc /* The total mass shall be at most 2 kg. */ } }"
+elements = [
+  { type = "RequirementDefinition", name = "MassLimit", properties = { reqId = "R1", text = "2 kg" } },
+]
+
+[[case]]
+id = "rq-satisfy"
+start = """
+package D {
+    requirement def MassLimit;
+    requirement massReq : MassLimit;
+    part def Drone;
+    part drone : Drone;
+}
+"""
+ja = "drone が要求 massReq を満たす（satisfy）ことをモデルに表してください。"
+en = "Show in the model that drone satisfies the requirement massReq."
+reference = """
+package D {
+    requirement def MassLimit;
+    requirement massReq : MassLimit;
+    part def Drone;
+    part drone : Drone;
+    satisfy massReq by drone;
+}
+"""
+relationships = [{ type = "SatisfyRequirementUsage", source = "drone", target = "massReq" }]
+
+[[case]]
+id = "rq-three"
+start = "package Boat { part def Boat; }"
+ja = "要求の定義を 3 つ作ってください: MaxSpeed（reqId R1）、Range（reqId R2）、Waterproof（reqId R3）。"
+en = "Make three requirement defs: MaxSpeed (reqId R1), Range (reqId R2) and Waterproof (reqId R3)."
+reference = """
+package Boat {
+    part def Boat;
+    requirement def <'R1'> MaxSpeed;
+    requirement def <'R2'> Range;
+    requirement def <'R3'> Waterproof;
+}
+"""
+elements = [
+  { type = "RequirementDefinition", name = "MaxSpeed", properties = { reqId = "R1" } },
+  { type = "RequirementDefinition", name = "Range", properties = { reqId = "R2" } },
+  { type = "RequirementDefinition", name = "Waterproof", properties = { reqId = "R3" } },
+]
+
+[[case]]
+id = "rq-subject"
+start = "package Reqs { part def Drone; requirement def MassLimit; }"
+ja = "MassLimit の主体（subject）を、Drone 型の d にしてください。"
+en = "Give MassLimit a subject d of type Drone."
+reference = "package Reqs { part def Drone; requirement def MassLimit { subject d : Drone; } }"
+elements = [
+  { type = "PartUsage", name = "d", owner = "MassLimit", typed_by = "Drone", properties = { role = "subject" } },
+]
+
+[[case]]
+id = "rq-usage"
+start = "package Reqs { requirement def MassLimit; }"
+ja = "パッケージ Reqs に、MassLimit 型の要求 droneMass を作ってください。"
+en = "In the package Reqs, make a requirement droneMass of type MassLimit."
+reference = "package Reqs { requirement def MassLimit; requirement droneMass : MassLimit; }"
+elements = [
+  { type = "RequirementUsage", name = "droneMass", owner = "Reqs", typed_by = "MassLimit" },
+]
+
+[[case]]
+id = "rq-text"
+start = "package Reqs { requirement def <'R1'> MassLimit { doc /* The total mass shall be at most 2 kg. */ } }"
+ja = "MassLimit の本文を「総質量は 3 kg 以下であること」に変えてください。"
+en = "Change the text of MassLimit to \"The total mass shall be at most 3 kg.\""
+reference = "package Reqs { requirement def <'R1'> MassLimit { doc /* The total mass shall be at most 3 kg. */ } }"
+elements = [
+  { type = "RequirementDefinition", name = "MassLimit", properties = { text = "3 kg" } },
+]
+absent = [
+  { type = "RequirementDefinition", name = "MassLimit", properties = { text = "2 kg" } },
+]
+
+[[case]]
+id = "rq-satisfy-two"
+start = """
+package Car {
+    requirement def Speed;
+    requirement def Safety;
+    requirement speedReq : Speed;
+    requirement safetyReq : Safety;
+    part def Car;
+    part car : Car;
+}
+"""
+ja = "car が speedReq と safetyReq の両方を満たすことを表してください。"
+en = "Show that car satisfies both speedReq and safetyReq."
+reference = """
+package Car {
+    requirement def Speed;
+    requirement def Safety;
+    requirement speedReq : Speed;
+    requirement safetyReq : Safety;
+    part def Car;
+    part car : Car;
+    satisfy speedReq by car;
+    satisfy safetyReq by car;
+}
+"""
+relationships = [
+  { type = "SatisfyRequirementUsage", source = "car", target = "speedReq" },
+  { type = "SatisfyRequirementUsage", source = "car", target = "safetyReq" },
+]

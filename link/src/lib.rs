@@ -8,10 +8,12 @@
 //! ArchitectTree may connect, after pairing with a code shown in the
 //! terminal; by default nothing is written to the running system.
 
+pub mod assist;
 pub mod auth;
 pub mod backend;
 pub mod binding;
 pub mod config;
+pub mod eval;
 pub mod graph;
 pub mod json;
 pub mod mcp;

@@ -1,0 +1,160 @@
+# Writing SysML v2 text (import_sysml) from a description, into an empty
+# project.
+
+[[case]]
+id = "sx-drone"
+ja = "SysML v2 のテキストを書いて取り込み（import_sysml）、次のモデルを作ってください: パッケージ Drone に part def Battery、Motor、Body と、part battery : Battery、part motors : Motor（多重度 4）、part body : Body を持つ part def Drone。"
+en = "Write SysML v2 text and import it (import_sysml) to make this model: a package Drone with part defs Battery, Motor and Body, and a part def Drone with part battery : Battery, part motors : Motor (multiplicity 4) and part body : Body."
+reference = """
+package Drone {
+    part def Battery;
+    part def Motor;
+    part def Body;
+    part def Drone {
+        part battery : Battery;
+        part motors : Motor [4];
+        part body : Body;
+    }
+}
+"""
+elements = [
+  { type = "PartUsage", name = "battery", owner = "Drone", typed_by = "Battery" },
+  { type = "PartUsage", name = "motors", owner = "Drone", typed_by = "Motor", properties = { multiplicity = "4" } },
+  { type = "PartUsage", name = "body", owner = "Drone", typed_by = "Body" },
+]
+
+[[case]]
+id = "sx-thermostat"
+ja = "SysML v2 のテキストで、パッケージ Home に part def Thermostat を作ってください。属性 setPoint : Real と currentTemp : Real、port def Signal 型のポート command を持ちます。"
+en = "With SysML v2 text, make a package Home with a part def Thermostat that has the attributes setPoint : Real and currentTemp : Real and a port command of the port def Signal."
+reference = """
+package Home {
+    port def Signal;
+    part def Thermostat {
+        attribute setPoint : Real;
+        attribute currentTemp : Real;
+        port command : Signal;
+    }
+}
+"""
+elements = [
+  { type = "AttributeUsage", name = "setPoint", owner = "Thermostat" },
+  { type = "AttributeUsage", name = "currentTemp", owner = "Thermostat" },
+  { type = "PortDefinition", name = "Signal" },
+  { type = "PortUsage", name = "command", owner = "Thermostat", typed_by = "Signal" },
+]
+
+[[case]]
+id = "sx-connect"
+ja = "SysML v2 のテキストで次を作ってください: パッケージ Net に port def Eth、ポート port1 : Eth を持つ part def Switch と part def Server、part sw : Switch と part srv : Server を持ち sw.port1 と srv.port1 を接続した part def Rack。（Server もポート port1 : Eth を持ちます）"
+en = "With SysML v2 text, make: a package Net with a port def Eth, part defs Switch and Server each with a port port1 : Eth, and a part def Rack with part sw : Switch and part srv : Server that connects sw.port1 to srv.port1."
+reference = """
+package Net {
+    port def Eth;
+    part def Switch { port port1 : Eth; }
+    part def Server { port port1 : Eth; }
+    part def Rack {
+        part sw : Switch;
+        part srv : Server;
+        connect sw.port1 to srv.port1;
+    }
+}
+"""
+elements = [
+  { type = "PartUsage", name = "sw", owner = "Rack", typed_by = "Switch" },
+  { type = "PartUsage", name = "srv", owner = "Rack", typed_by = "Server" },
+]
+relationships = [
+  { type = "ConnectionUsage", source = "port1", source_via = "sw", target = "port1", target_via = "srv" },
+]
+
+[[case]]
+id = "sx-requirements"
+ja = "SysML v2 のテキストで次を作ってください: パッケージ Phone に part def Phone と part phone : Phone、要求の定義 BatteryLife（reqId B1、本文「電池は 24 時間持つこと」）と、それを型とする要求 batteryLife、そして phone が batteryLife を満たすこと。"
+en = "With SysML v2 text, make: a package Phone with a part def Phone and a part phone : Phone, a requirement def BatteryLife (reqId B1, text \"The battery shall last 24 hours.\"), a requirement batteryLife of that type, and phone satisfying batteryLife."
+reference = """
+package Phone {
+    part def Phone;
+    part phone : Phone;
+    requirement def <'B1'> BatteryLife { doc /* The battery shall last 24 hours. */ }
+    requirement batteryLife : BatteryLife;
+    satisfy batteryLife by phone;
+}
+"""
+elements = [
+  { type = "RequirementDefinition", name = "BatteryLife", properties = { reqId = "B1", text = "24" } },
+  { type = "RequirementUsage", name = "batteryLife", typed_by = "BatteryLife" },
+]
+relationships = [{ type = "SatisfyRequirementUsage", source = "phone", target = "batteryLife" }]
+
+[[case]]
+id = "sx-states"
+ja = "SysML v2 のテキストで、パッケージ Washer に state def WasherStates を作ってください。状態 idle、washing、spinning があり、初期状態は idle、遷移は idle→washing、washing→spinning、spinning→idle です。"
+en = "With SysML v2 text, make a package Washer with a state def WasherStates: states idle, washing and spinning, idle first, and transitions idle to washing, washing to spinning and spinning to idle."
+reference = """
+package Washer {
+    state def WasherStates {
+        entry; then idle;
+        state idle;
+        state washing;
+        state spinning;
+        transition first idle then washing;
+        transition first washing then spinning;
+        transition first spinning then idle;
+    }
+}
+"""
+elements = [
+  { type = "StateUsage", name = "idle", owner = "WasherStates" },
+  { type = "StateUsage", name = "washing", owner = "WasherStates" },
+  { type = "StateUsage", name = "spinning", owner = "WasherStates" },
+]
+relationships = [
+  { type = "TransitionUsage", source = "idle", target = "washing" },
+  { type = "TransitionUsage", source = "washing", target = "spinning" },
+  { type = "TransitionUsage", source = "spinning", target = "idle" },
+  { type = "SuccessionAsUsage", target = "idle" },
+]
+
+[[case]]
+id = "sx-actions"
+ja = "SysML v2 のテキストで、パッケージ Kitchen に action def Cook を作ってください。action wash、cut、fry をこの順番で行います。"
+en = "With SysML v2 text, make a package Kitchen with an action def Cook that does the actions wash, cut and fry in that order."
+reference = """
+package Kitchen {
+    action def Cook {
+        action wash;
+        then action cut;
+        then action fry;
+    }
+}
+"""
+elements = [
+  { type = "ActionUsage", name = "wash", owner = "Cook" },
+  { type = "ActionUsage", name = "cut", owner = "Cook" },
+  { type = "ActionUsage", name = "fry", owner = "Cook" },
+]
+relationships = [
+  { type = "SuccessionAsUsage", source = "wash", target = "cut" },
+  { type = "SuccessionAsUsage", source = "cut", target = "fry" },
+]
+
+[[case]]
+id = "sx-usecase"
+ja = "SysML v2 のテキストで、パッケージ Bank に part def Customer と part def ATM、主体が ATM 型の atm、アクターが Customer 型の customer である use case def Withdraw を作ってください。"
+en = "With SysML v2 text, make a package Bank with part defs Customer and ATM, and a use case def Withdraw whose subject is atm : ATM and whose actor is customer : Customer."
+reference = """
+package Bank {
+    part def Customer;
+    part def ATM;
+    use case def Withdraw {
+        subject atm : ATM;
+        actor customer : Customer;
+    }
+}
+"""
+elements = [
+  { type = "UseCaseDefinition", name = "Withdraw", owner = "Bank" },
+  { type = "PartUsage", name = "atm", owner = "Withdraw", typed_by = "ATM", properties = { role = "subject" } },
+  { type = "PartUsage", name = "customer", owner = "Withdraw", typed_by = "Customer", properties = { role = "actor" } },
+]

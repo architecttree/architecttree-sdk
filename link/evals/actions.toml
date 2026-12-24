@@ -1,0 +1,153 @@
+# Actions: action defs, actions in order (succession), nested actions,
+# flows.
+
+[[case]]
+id = "ac-sequence"
+start = "package Coffee { action def MakeCoffee; }"
+ja = "MakeCoffee に action grind、brew、pour を作り、この順番で行うようにしてください。"
+en = "Add the actions grind, brew and pour to MakeCoffee, done in that order."
+reference = """
+package Coffee {
+    action def MakeCoffee {
+        action grind;
+        then action brew;
+        then action pour;
+    }
+}
+"""
+elements = [
+  { type = "ActionUsage", name = "grind", owner = "MakeCoffee" },
+  { type = "ActionUsage", name = "brew", owner = "MakeCoffee" },
+  { type = "ActionUsage", name = "pour", owner = "MakeCoffee" },
+]
+relationships = [
+  { type = "SuccessionAsUsage", source = "grind", target = "brew" },
+  { type = "SuccessionAsUsage", source = "brew", target = "pour" },
+]
+
+[[case]]
+id = "ac-usage"
+start = "package Coffee { action def MakeCoffee; part def Machine; }"
+ja = "part def Machine に、MakeCoffee 型の action make を持たせてください。"
+en = "Give the part def Machine an action make of type MakeCoffee."
+reference = "package Coffee { action def MakeCoffee; part def Machine { action make : MakeCoffee; } }"
+elements = [
+  { type = "ActionUsage", name = "make", owner = "Machine", typed_by = "MakeCoffee" },
+]
+
+[[case]]
+id = "ac-insert"
+start = """
+package Coffee {
+    action def MakeCoffee {
+        action grind;
+        then action pour;
+    }
+}
+"""
+ja = "MakeCoffee で、grind と pour の間に action brew を入れてください（grind → brew → pour）。"
+en = "In MakeCoffee, put an action brew between grind and pour (grind, then brew, then pour)."
+reference = """
+package Coffee {
+    action def MakeCoffee {
+        action grind;
+        then action brew;
+        then action pour;
+    }
+}
+"""
+elements = [{ type = "ActionUsage", name = "brew", owner = "MakeCoffee" }]
+relationships = [
+  { type = "SuccessionAsUsage", source = "grind", target = "brew" },
+  { type = "SuccessionAsUsage", source = "brew", target = "pour" },
+]
+
+[[case]]
+id = "ac-deliver"
+ja = "パッケージ Delivery を作り、action pick、drive、drop をこの順番で行う action def Deliver を作ってください。"
+en = "Make a package Delivery with an action def Deliver that does the actions pick, drive and drop in that order."
+reference = """
+package Delivery {
+    action def Deliver {
+        action pick;
+        then action drive;
+        then action drop;
+    }
+}
+"""
+elements = [
+  { type = "ActionDefinition", name = "Deliver", owner = "Delivery" },
+  { type = "ActionUsage", name = "pick", owner = "Deliver" },
+  { type = "ActionUsage", name = "drive", owner = "Deliver" },
+  { type = "ActionUsage", name = "drop", owner = "Deliver" },
+]
+relationships = [
+  { type = "SuccessionAsUsage", source = "pick", target = "drive" },
+  { type = "SuccessionAsUsage", source = "drive", target = "drop" },
+]
+
+[[case]]
+id = "ac-defs"
+start = "package Battery { part def Battery; }"
+ja = "パッケージ Battery に、action def Charge と Discharge を作ってください。"
+en = "In the package Battery, make the action defs Charge and Discharge."
+reference = "package Battery { part def Battery; action def Charge; action def Discharge; }"
+elements = [
+  { type = "ActionDefinition", name = "Charge", owner = "Battery" },
+  { type = "ActionDefinition", name = "Discharge", owner = "Battery" },
+]
+
+[[case]]
+id = "ac-nested"
+start = """
+package Coffee {
+    action def MakeCoffee {
+        action grind;
+        then action brew;
+    }
+}
+"""
+ja = "action brew の中に、action heat と press を作ってください。"
+en = "Inside the action brew, make the actions heat and press."
+reference = """
+package Coffee {
+    action def MakeCoffee {
+        action grind;
+        then action brew {
+            action heat;
+            action press;
+        }
+    }
+}
+"""
+elements = [
+  { type = "ActionUsage", name = "heat", owner = "brew" },
+  { type = "ActionUsage", name = "press", owner = "brew" },
+]
+
+[[case]]
+id = "ac-flow"
+start = """
+package Coffee {
+    item def Powder;
+    action def MakeCoffee {
+        action grind { out item powder : Powder; }
+        then action brew { in item powder : Powder; }
+    }
+}
+"""
+ja = "MakeCoffee で、grind の出力 powder から brew の入力 powder への流れ（flow）を足してください。"
+en = "In MakeCoffee, add a flow from grind's output powder to brew's input powder."
+reference = """
+package Coffee {
+    item def Powder;
+    action def MakeCoffee {
+        action grind { out item powder : Powder; }
+        then action brew { in item powder : Powder; }
+        flow from grind.powder to brew.powder;
+    }
+}
+"""
+relationships = [
+  { type = "FlowUsage", source = "powder", source_via = "grind", target = "powder", target_via = "brew" },
+]
