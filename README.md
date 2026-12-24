@@ -27,6 +27,8 @@ sandbox.
 - `generation-model.schema.json`: the JSON every generator reads.
 - `link`: **`architecttree-link`**, the agent that connects the editor in
   your browser to the ROS 2 system on your machine ([link/README.md](link/README.md)).
+- `llm`: scripts (Python) that make training data for a local model that
+  works ArchitectTree models with the server's tools ([llm/README.md](llm/README.md)).
 
 ## Install the CLI
 

@@ -1,0 +1,11 @@
+[project]
+name = "architecttree-llm"
+version = "0.1.0"
+description = "Training data for a local model that uses ArchitectTree's tools"
+requires-python = ">=3.11"
+license = "MIT OR Apache-2.0"
+dependencies = []
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
