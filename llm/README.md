@@ -7,7 +7,8 @@ They are the third step of the plan for local models
 first measure a model with `architecttree-link eval` (`../link`), and train
 only if that is not good enough.
 
-Python 3.11 or later, nothing to install. The data stays on your machine
+Python 3.11 or later, nothing to install for the data (training installs
+MLX-LM and llama.cpp's converter in their own environments). The data stays on your machine
 (by default `~/architecttree-llm/data/`): never commit it or upload it.
 
 ## What goes in
@@ -102,8 +103,67 @@ line:
 Tool-call arguments are JSON objects; `split --arguments string` writes
 them as JSON text for chat templates that want that.
 
+## Train a model
+
+`mac.sh` is everything that runs on the Mac, in order (step 4 of the plan,
+with the evaluation of step 1 and the data above):
+
+| Step | What it does |
+|---|---|
+| `check` | Ollama is running, the development stack answers, `ARCHITECTTREE_TOKEN` is set, `llama-quantize` is there, about 250 GB are free |
+| `setup` | Python environments in `~/architecttree-llm/`: `venv` (MLX-LM) and `venv-gguf` (llama.cpp's converter, cloned at a fixed tag); builds `architecttree-link` if it is not installed |
+| `eval-base` | `architecttree-link eval` of the base model as Ollama serves it (`BASE_OLLAMA`) |
+| `data` | `make data` (above) |
+| `train` | Leaves out examples longer than `max_seq_length` (counted with the model's own chat template), writes `lora.yaml`, runs `mlx_lm.lora`, then its test loss |
+| `fuse` | `mlx_lm.fuse`, then gives stacked experts back their Hugging Face names (llama.cpp reads only those) |
+| `gguf` | The trained model **and the untrained one** go the same way: GGUF (bf16) → `llama-quantize` (`Q4_K_M`) → `ollama create` with the base model's chat template and `num_ctx` 32768. They are `NAME` and `NAME-base` |
+| `eval-trained` | `architecttree-link eval` of both |
+| `compare` | `compare.md`: the three evaluations side by side, and whether the trained one passes more than the untrained one |
+
+```sh
+brew install llama.cpp                    # for llama-quantize
+docker compose up -d                      # in the repository: the development stack
+export ARCHITECTTREE_TOKEN=atp_...        # a token of the local server, write scope
+cd sdk/llm
+./mac.sh                                  # every step not done yet; run it again after a stop to go on
+./mac.sh status                           # which steps are done
+./mac.sh train                            # one step again
+./mac.sh --from gguf                      # from a step on
+```
+
+Untrained and trained are converted and quantized the same way, so a
+difference comes from the training, not from Ollama's own quantization of
+`BASE_OLLAMA`. Adopt the trained model only if it passes more; otherwise
+look at the data (`make stats`, the failures in `report.md`).
+
+Settings, from the environment or `~/architecttree-llm/config.env`
+(`KEY=value` lines):
+
+| | Default | |
+|---|---|---|
+| `BASE_HF` | `Qwen/Qwen3-30B-A3B-Instruct-2507` | The model trained: Hugging Face, 16-bit (about 61 GB to download) |
+| `BASE_OLLAMA` | `qwen3:30b` | The same model on Ollama: the first evaluation and the chat template. Pick the tag of the same model as `BASE_HF` |
+| `NAME` | `architecttree-qwen3-30b` | The Ollama names of the results (`NAME`, `NAME-base`); also the run's folder `~/architecttree-llm/runs/NAME/` |
+| `PREPARE_ARGS` | | Training settings: `--max-iters 2000`, `--epochs 1`, `--rank 16`, `--num-layers 16`, `--learning-rate 1e-5`, `--max-seq-length 16384`, `--batch-size 1`, `--grad-accumulation-steps 4`, `--limit N` (first N examples) |
+| `EVAL_ARGS` | | For `architecttree-link eval`, e.g. `--lang ja,en --repeat 3` |
+| `DATA_ARGS` | | For `make data`, e.g. `SYNTHETIC=1000 PROJECTS="me/robot"` |
+| `QUANT` | `Q4_K_M` | `Q8_0` is closer to the 16-bit model and twice the size |
+| `CONTROL` | `1` | `0`: do not make `NAME-base` (compares with `BASE_OLLAMA` only; saves a conversion) |
+| `SERVER` | `http://localhost:5173` | The server the data is made and the evaluation runs on |
+
+A first, short run to see that every step works:
+`PREPARE_ARGS="--max-iters 50" DATA_ARGS="SYNTHETIC=20" NAME=at-try ./mac.sh`.
+
+If training runs out of memory, give the GPU more of it
+(`sudo sysctl iogpu.wired_limit_mb=110000`, until restart), or lower
+`--max-seq-length` (longer examples are left out) or `--num-layers`.
+
+Paste `compare.md` and the `report.md` files into the issue: their numbers
+go into the help's accuracy table (`frontend/src/help/local-llm/results.ts`).
+
 ## Tests
 
 ```sh
-make check     # python3 -m unittest discover -s tests, with a fake server
+make check     # python3 -m unittest discover -s tests, with a fake server,
+               # and mac.sh with stand-ins for MLX-LM, llama.cpp, Ollama and the agent
 ```

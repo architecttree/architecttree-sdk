@@ -13,7 +13,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import dataset, paraphrase, sources, tasks
+from . import dataset, paraphrase, sources, tasks, train
 from .model import Model
 from .runner import LoadError, Source, load, modeling_tools, read_json, run
 from .server import HttpServer, ServerError
@@ -192,6 +192,75 @@ def cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def settings_of(args: argparse.Namespace) -> train.Settings:
+    s = train.Settings()
+    for field in train.settings_dict(s):
+        value = getattr(args, field, None)
+        if value is not None:
+            setattr(s, field, value)
+    return s
+
+
+def cmd_prepare(args: argparse.Namespace) -> int:
+    if args.rough:
+        count = train.rough_counter
+    else:
+        try:
+            count = train.tokenizer_counter(args.model)
+        except ImportError:
+            log("prepare: needs transformers (it comes with mlx-lm: run mac.sh setup), or --rough to guess")
+            return 2
+    settings = settings_of(args)
+    try:
+        report = train.prepare(args.data, args.out, count, settings.max_seq_length, args.limit)
+    except ValueError as e:
+        log(f"prepare: {e}")
+        return 1
+    for name, r in report.items():
+        t = r["tokens"]
+        lengths = f", tokens median {t['median']} p95 {t['p95']} max {t['max']}" if t["count"] else ""
+        log(f"prepare: {name} {r['kept']} kept, {r['dropped']} longer than {settings.max_seq_length} left out{lengths}")
+    config = train.lora_config(
+        args.model, args.out, args.adapters, report["train"]["kept"], report["valid"]["kept"], settings
+    )
+    (args.out / "lora.yaml").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    (args.out / "prepare.json").write_text(
+        json.dumps({"model": args.model, "settings": train.settings_dict(settings), "splits": report}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    log(f"prepare: {config['iters']} iterations → {args.out / 'lora.yaml'}")
+    return 0
+
+
+def cmd_modelfile(args: argparse.Namespace) -> int:
+    base = Path(args.base).read_text(encoding="utf-8")
+    try:
+        text = train.modelfile(base, Path(args.gguf), args.num_ctx, args.note or "")
+    except ValueError as e:
+        log(f"modelfile: {e}")
+        return 1
+    Path(args.out).write_text(text, encoding="utf-8")
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    reports = []
+    for item in args.report:
+        label, _, path = item.rpartition("=")
+        path_ = Path(path)
+        if path_.is_dir():
+            path_ = path_ / "report.json"
+        if not path_.exists():
+            log(f"compare: no {path_}; skipped")
+            continue
+        reports.append((label or path_.parent.name, json.loads(path_.read_text(encoding="utf-8"))))
+    table = train.compare(reports)
+    if args.out:
+        Path(args.out).write_text(table, encoding="utf-8")
+    print(table, end="")
+    return 0 if reports else 1
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python3 -m architecttree_llm", description=__doc__)
     p.add_argument("--data", type=Path, default=DEFAULT_DATA, help=f"where the data goes (default {DEFAULT_DATA})")
@@ -232,6 +301,30 @@ def parser() -> argparse.ArgumentParser:
 
     st = sub.add_parser("stats", help="what was made and why examples were rejected")
     st.set_defaults(func=cmd_stats)
+
+    defaults = train.Settings()
+    pr = sub.add_parser("prepare", help="pick the examples that fit and write mlx_lm.lora's config (23d)")
+    pr.add_argument("--model", required=True, help="the Hugging Face model trained (its tokenizer counts tokens)")
+    pr.add_argument("--out", type=Path, required=True, help="where the training files and lora.yaml go")
+    pr.add_argument("--adapters", type=Path, required=True, help="where mlx_lm.lora saves the adapter")
+    pr.add_argument("--limit", type=int, default=0, help="only the first N training examples")
+    pr.add_argument("--rough", action="store_true", help="guess lengths from characters instead of the tokenizer")
+    for field, value in train.settings_dict(defaults).items():
+        pr.add_argument("--" + field.replace("_", "-"), type=type(value), default=None, help=f"default {value}")
+    pr.set_defaults(func=cmd_prepare)
+
+    mf = sub.add_parser("modelfile", help="a Modelfile for a GGUF file with the base model's template (23d)")
+    mf.add_argument("--base", required=True, help="the base model's Modelfile (ollama show --modelfile NAME)")
+    mf.add_argument("--gguf", required=True)
+    mf.add_argument("--num-ctx", type=int, default=32768)
+    mf.add_argument("--note", help="a comment put at the top")
+    mf.add_argument("--out", required=True)
+    mf.set_defaults(func=cmd_modelfile)
+
+    co = sub.add_parser("compare", help="evaluations side by side (report.json of architecttree-link eval)")
+    co.add_argument("report", nargs="+", help="LABEL=PATH (report.json or its folder); the last one is judged")
+    co.add_argument("--out", help="also write the table here")
+    co.set_defaults(func=cmd_compare)
     return p
 
 
