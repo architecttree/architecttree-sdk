@@ -155,7 +155,7 @@ impl Tools for ServerMcp {
                     .join("\n\n"),
             )
             .filter(|t| !t.is_empty())),
-            // A server without prompts (before #606).
+            // A server without prompts (older than #606).
             Err(_) => Ok(None),
         }
     }
