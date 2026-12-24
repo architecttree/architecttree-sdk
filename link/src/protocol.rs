@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::assist::conversation::Context;
+
 /// The version of the protocol this agent speaks.
 pub const PROTOCOL: u32 = 1;
 
@@ -157,6 +159,36 @@ pub enum ClientMessage {
         #[serde(default)]
         summary: Option<bool>,
     },
+    /// Asks the assistant (an agent started with `--assist`): the
+    /// conversation's text and tool calls come as `assist_delta` and
+    /// `assist_step`, its end as `assist_done`.
+    AssistStart {
+        /// The answers carry it.
+        id: u64,
+        /// The request, as the person wrote it.
+        text: String,
+        /// What the editor shows.
+        context: Context,
+        /// Work on a new branch and open a change proposal of what
+        /// changed (default false).
+        #[serde(default)]
+        branch: Option<bool>,
+    },
+    /// Stops a conversation; it ends with `assist_done`.
+    AssistStop {
+        /// The conversation's id.
+        id: u64,
+    },
+}
+
+/// What `hello` tells of the assistant.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct AssistInfo {
+    /// The model, as Ollama names it.
+    pub model: String,
+    /// The ArchitectTree server the assistant works on: the editor of
+    /// another server cannot use it.
+    pub server: String,
 }
 
 /// A message from the agent.
@@ -176,6 +208,9 @@ pub enum AgentMessage {
         /// When only some topics and services may be written: those.
         #[serde(rename = "writeTopics", skip_serializing_if = "Vec::is_empty")]
         write_topics: Vec<String>,
+        /// When the agent was started with `--assist`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        assist: Option<AssistInfo>,
     },
     /// The answer to a `hello` without a valid token: the agent printed
     /// a code in its terminal, to be sent with `pair`.
@@ -294,6 +329,44 @@ pub enum AgentMessage {
         /// How many it sent.
         messages: u64,
     },
+    /// A piece of the model's text in a conversation.
+    AssistDelta {
+        /// The conversation's id.
+        id: u64,
+        /// The piece.
+        text: String,
+    },
+    /// A tool call of a conversation, made or refused.
+    AssistStep {
+        /// The conversation's id.
+        id: u64,
+        /// The tool.
+        tool: String,
+        /// Its arguments.
+        arguments: Json,
+        /// What it gave (cut), or why it was not called.
+        result: String,
+        /// Whether it failed.
+        #[serde(rename = "isError")]
+        is_error: bool,
+    },
+    /// A conversation ended.
+    AssistDone {
+        /// The conversation's id.
+        id: u64,
+        /// The model's last answer.
+        answer: String,
+        /// Why it ended before the model finished (`stopped` when asked
+        /// to).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stopped: Option<String>,
+        /// The branch worked on (`owner/slug@name`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// The change proposal opened.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        proposal: Option<u64>,
+    },
     /// Something failed.
     Error {
         /// The id of the message that failed, if it had one.
@@ -364,6 +437,11 @@ pub enum ErrorCode {
     Timeout,
     /// The middleware failed.
     Backend,
+    /// The agent was not started with `--assist`.
+    AssistOff,
+    /// The assistant works on another ArchitectTree server than the
+    /// page's.
+    WrongServer,
 }
 
 /// The ROS 2 graph: the nodes with what they publish, subscribe to and

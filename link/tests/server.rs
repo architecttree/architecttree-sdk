@@ -6,6 +6,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use architecttree_link::assist::conversation::DEFAULT_MAX_TURNS;
+use architecttree_link::assist::llm::{Llm, Message as LlmMessage, Reply, ToolCall};
+use architecttree_link::assist::panel::Assistant;
+use architecttree_link::assist::tools::{Profile, ToolOutput, Tools};
 use architecttree_link::auth::{Pairing, TokenStore};
 use architecttree_link::backend::{LinkError, Received, Ros2, Rtm, Subscription};
 use architecttree_link::protocol::{
@@ -230,6 +234,15 @@ async fn start(allow_write: bool, write_topics: &[&str]) -> Running {
 }
 
 async fn start_with(allow_write: bool, write_topics: &[&str], openrtm: bool) -> Running {
+    start_full(allow_write, write_topics, openrtm, None).await
+}
+
+async fn start_full(
+    allow_write: bool,
+    write_topics: &[&str],
+    openrtm: bool,
+    assist: Option<Assistant>,
+) -> Running {
     let rtm = Arc::new(FakeRtm::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -255,6 +268,7 @@ async fn start_with(allow_write: bool, write_topics: &[&str], openrtm: bool) -> 
         show_code: Box::new(move |origin, code| {
             shown.lock().unwrap().push((origin.into(), code.into()))
         }),
+        assist: assist.map(Arc::new),
     };
     tokio::spawn(serve(listener, Arc::new(agent)));
     Running {
@@ -988,4 +1002,173 @@ async fn finishes_a_recording_when_the_browser_goes() {
     }
     let info = info.expect("a finished file");
     assert_eq!(info.channels[0].messages, 1);
+}
+
+/// A model that reads the model once and then answers; with `wait`, its
+/// second turn writes dots until told to stop.
+struct FakeLlm {
+    turns: Mutex<usize>,
+    wait: bool,
+}
+
+impl Llm for FakeLlm {
+    fn chat(&self, messages: &[LlmMessage], tools: &[Json]) -> anyhow::Result<Reply> {
+        self.chat_stream(messages, tools, &mut |_| true)
+    }
+
+    fn chat_stream(
+        &self,
+        messages: &[LlmMessage],
+        _tools: &[Json],
+        on_text: &mut dyn FnMut(&str) -> bool,
+    ) -> anyhow::Result<Reply> {
+        let turn = {
+            let mut t = self.turns.lock().unwrap();
+            *t += 1;
+            *t
+        };
+        if turn == 1 {
+            let Some(LlmMessage::System(system)) = messages.first() else {
+                panic!("no system message");
+            };
+            assert!(system.contains("me/robot"), "{system}");
+            assert!(system.contains("selected in the editor: e1"), "{system}");
+            return Ok(Reply {
+                tool_calls: vec![ToolCall {
+                    name: "read_model".into(),
+                    arguments: json!({"project": "me/robot"}),
+                    raw: None,
+                }],
+                ..Reply::default()
+            });
+        }
+        if self.wait {
+            for _ in 0..500 {
+                if !on_text(".") {
+                    anyhow::bail!("stopped");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        for piece in ["It has ", "two parts."] {
+            on_text(piece);
+        }
+        Ok(Reply {
+            content: "It has two parts.".into(),
+            ..Reply::default()
+        })
+    }
+}
+
+/// The server's MCP with one tool, read_model.
+struct FakeTools;
+
+impl Tools for FakeTools {
+    fn list(&self) -> anyhow::Result<Vec<Json>> {
+        Ok(vec![json!({"name": "read_model", "description": "Reads.",
+            "inputSchema": {"type": "object", "properties": {"project": {"type": "string"}},
+                            "required": ["project"]}})])
+    }
+    fn call(&self, name: &str, _arguments: &Json) -> anyhow::Result<ToolOutput> {
+        assert_eq!(name, "read_model");
+        Ok(ToolOutput {
+            text: "part def A; part def B;".into(),
+            is_error: false,
+        })
+    }
+    fn prompt(&self, _name: &str) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+fn fake_assistant(server: &str, wait: bool) -> Assistant {
+    Assistant {
+        llm: Box::new(FakeLlm {
+            turns: Mutex::new(0),
+            wait,
+        }),
+        tools: Box::new(FakeTools),
+        server: server.into(),
+        model: "fake:7b".into(),
+        profile: Profile::Full,
+        max_turns: DEFAULT_MAX_TURNS,
+        log_dir: None,
+    }
+}
+
+fn ask_robot(id: u64) -> Json {
+    json!({"op": "assist_start", "id": id, "text": "How many parts?",
+           "context": {"project": "me/robot", "diagram": "d1", "selection": ["e1"]}})
+}
+
+#[tokio::test]
+async fn answers_in_the_ai_panel_with_the_text_as_it_comes_and_each_tool_call() {
+    let r = start_full(false, &[], false, Some(fake_assistant(ORIGIN, false))).await;
+    let mut c = connect_raw(r.port, Some(ORIGIN), None).await.unwrap();
+    c.schema = r.schema.clone();
+    c.ask(json!({"op": "hello", "protocol": 1})).await;
+    let code = r.codes.lock().unwrap().last().unwrap().1.clone();
+    let token = c.ask(json!({"op": "pair", "code": code})).await["token"].clone();
+    let hello = c
+        .ask(json!({"op": "hello", "protocol": 1, "token": token}))
+        .await;
+    assert_eq!(
+        hello["assist"],
+        json!({"model": "fake:7b", "server": ORIGIN})
+    );
+
+    c.send(ask_robot(5)).await;
+    let step = until(&mut c, "assist_step").await;
+    assert_eq!(step["id"], 5);
+    assert_eq!(step["tool"], "read_model");
+    assert_eq!(step["arguments"], json!({"project": "me/robot"}));
+    assert_eq!(step["result"], "part def A; part def B;");
+    assert_eq!(step["isError"], false);
+    let mut text = String::new();
+    let done = loop {
+        let m = c.recv().await;
+        match m["op"].as_str().unwrap() {
+            "assist_delta" => text.push_str(m["text"].as_str().unwrap()),
+            "assist_done" => break m,
+            other => panic!("unexpected {other}: {m}"),
+        }
+    };
+    assert_eq!(text, "It has two parts.");
+    assert_eq!(done["id"], 5);
+    assert_eq!(done["answer"], "It has two parts.");
+    assert!(done.get("stopped").is_none(), "{done}");
+}
+
+#[tokio::test]
+async fn stops_the_ai_panel_when_asked() {
+    let r = start_full(false, &[], false, Some(fake_assistant(ORIGIN, true))).await;
+    let (mut c, _) = paired(&r).await;
+    c.send(ask_robot(6)).await;
+    assert_eq!(until(&mut c, "assist_step").await["op"], "assist_step");
+    assert_eq!(until(&mut c, "assist_delta").await["text"], ".");
+    c.send(json!({"op": "assist_stop", "id": 6})).await;
+    let done = until(&mut c, "assist_done").await;
+    assert_eq!(done["op"], "assist_done", "{done}");
+    assert_eq!(done["stopped"], "stopped");
+}
+
+#[tokio::test]
+async fn refuses_the_ai_panel_without_assist_or_for_another_server() {
+    let r = start(false, &[]).await;
+    let (mut c, _) = paired(&r).await;
+    let m = c.ask(ask_robot(1)).await;
+    assert_eq!(m["code"], "assist_off", "{m}");
+    assert_eq!(m["id"], 1);
+
+    let r = start_full(
+        false,
+        &[],
+        false,
+        Some(fake_assistant("https://staging.architecttree.com", false)),
+    )
+    .await;
+    let (mut c, _) = paired(&r).await;
+    let m = c.ask(ask_robot(2)).await;
+    assert_eq!(m["code"], "wrong_server", "{m}");
+    assert!(m["message"].as_str().unwrap().contains("--server"), "{m}");
 }

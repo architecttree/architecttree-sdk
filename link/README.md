@@ -158,6 +158,38 @@ run makes `cases × languages × rounds` projects named `<run>-<case>-<lang><rou
 run it on the development stack (no quotas there), or on a server where
 `--owner` is an organization made for it.
 
+## The AI panel of the editor
+
+Started with `--assist`, the agent answers the editor's **AI** tab with
+the model on Ollama: the request, the project, the open diagram and the
+selected elements go from the browser to the agent, which runs the same
+conversation loop as `eval` (the guide, the tools of `--profile`) and
+calls the server's MCP with your token. The answer streams into the tab
+with each tool call, and can be stopped. Every write is one commit in your
+name, shown in the editor at once and undone from the history. With
+"work on a branch", the agent makes a branch first and, when the model
+changed it, opens a change proposal.
+
+```sh
+export ARCHITECTTREE_TOKEN=atp_...           # a personal access token of the server, write scope
+architecttree-link --assist --model qwen3:30b                                  # architecttree.com
+architecttree-link --assist --model qwen3:30b --server http://localhost:5173   # the development stack
+```
+
+| Option | |
+|---|---|
+| `--assist` | Answer the AI tab (needs `--model` and `ARCHITECTTREE_TOKEN`) |
+| `--model NAME` | The model, as `ollama list` names it |
+| `--server URL` | The server the AI works on (default `https://architecttree.com`); only its pages may ask |
+| `--ollama URL` | Ollama (default `http://127.0.0.1:11434`) |
+| `--num-ctx N` | The context length (default 32768) |
+| `--profile modeling\|full` | The tools offered (default `modeling`, as `eval` measures) |
+| `--assist-log` | Keep the conversations in `~/architecttree-llm/logs/assist-YYYY-MM-DD.jsonl` (off by default; they never leave the machine) |
+
+The same can go in the settings file: `assist = true`, `model = "..."`,
+`ollama = "..."`, `assist-log = true`. The token stays in the agent; the
+browser never sees it.
+
 ## Safety
 
 - It listens on 127.0.0.1 only, never on the network.

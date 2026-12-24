@@ -4,6 +4,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use architecttree_link::assist::conversation::DEFAULT_MAX_TURNS;
+use architecttree_link::assist::llm::{DEFAULT_NUM_CTX, DEFAULT_OLLAMA, Ollama};
+use architecttree_link::assist::panel::Assistant;
+use architecttree_link::assist::tools::{Profile, ServerMcp};
 use architecttree_link::auth::{DEFAULT_ORIGINS, Pairing, TokenStore};
 use architecttree_link::backend::Rtm;
 use architecttree_link::config::{self, DEFAULT_PORT, FileConfig};
@@ -61,6 +65,27 @@ struct Cli {
     /// [default: https://architecttree.com].
     #[arg(long, value_name = "URL")]
     server: Option<String>,
+    /// Answer the editor's AI panel with a model on Ollama, working on
+    /// --server with ARCHITECTTREE_TOKEN (a personal access token).
+    #[arg(long)]
+    assist: bool,
+    /// The model of the AI panel, as `ollama list` names it.
+    #[arg(long)]
+    model: Option<String>,
+    /// Ollama [default: http://127.0.0.1:11434].
+    #[arg(long, value_name = "URL")]
+    ollama: Option<String>,
+    /// The model's context length, in tokens.
+    #[arg(long, default_value_t = DEFAULT_NUM_CTX)]
+    num_ctx: u32,
+    /// The tools offered to the model: modeling (read, edit, import,
+    /// check) or full.
+    #[arg(long, value_enum, default_value = "modeling")]
+    profile: Profile,
+    /// Keep the AI panel's conversations in ~/architecttree-llm/logs/
+    /// (JSONL, on this machine only).
+    #[arg(long)]
+    assist_log: bool,
     /// The settings file [default: ~/.config/architecttree-link/config.toml].
     #[arg(long)]
     config: Option<PathBuf>,
@@ -212,6 +237,55 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         });
     }
+    let server = cli
+        .server
+        .clone()
+        .or(file.server.clone())
+        .unwrap_or_else(|| DEFAULT_SERVER.to_string());
+    let assist = if cli.assist || file.assist {
+        let model = cli
+            .model
+            .clone()
+            .or(file.model.clone())
+            .context("--assist needs --model, as `ollama list` names it")?;
+        let token = std::env::var("ARCHITECTTREE_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty())
+            .with_context(|| {
+                format!("--assist needs ARCHITECTTREE_TOKEN, a personal access token of {server}")
+            })?;
+        let ollama = cli
+            .ollama
+            .clone()
+            .or(file.ollama.clone())
+            .unwrap_or_else(|| DEFAULT_OLLAMA.to_string());
+        Some(Arc::new(Assistant {
+            llm: Box::new(Ollama::new(&ollama, &model, cli.num_ctx)),
+            tools: Box::new(ServerMcp::new(&server, Some(token))),
+            server: server.clone(),
+            model,
+            profile: cli.profile,
+            max_turns: DEFAULT_MAX_TURNS,
+            log_dir: (cli.assist_log || file.assist_log).then(config::default_log_dir),
+        }))
+    } else {
+        None
+    };
+    let assist_line = assist.as_ref().map(|a| {
+        format!(
+            "AI panel: {} on {}, working on {}{}.",
+            a.model,
+            cli.ollama
+                .clone()
+                .or(file.ollama.clone())
+                .unwrap_or_else(|| DEFAULT_OLLAMA.to_string()),
+            a.server,
+            a.log_dir
+                .as_ref()
+                .map(|d| format!(", conversations kept in {}", d.display()))
+                .unwrap_or_default()
+        )
+    });
     let agent = Arc::new(Agent {
         settings: Settings {
             port,
@@ -229,6 +303,7 @@ fn main() -> anyhow::Result<()> {
                 "\nPairing code for {origin}: {code}  (enter it in the browser; valid for 5 minutes)\n"
             );
         }),
+        assist,
     });
 
     let runtime = tokio::runtime::Runtime::new()?;
@@ -248,6 +323,9 @@ fn main() -> anyhow::Result<()> {
                 .unwrap_or_default()
         );
         eprintln!("Recordings in {}.", record_dir.display());
+        if let Some(line) = &assist_line {
+            eprintln!("{line}");
+        }
         eprintln!("Connect from the editor of ArchitectTree. Ctrl-C to stop.");
         axum::serve(listener, router(agent))
             .with_graceful_shutdown(async {

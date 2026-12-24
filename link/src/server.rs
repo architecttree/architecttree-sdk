@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::Router;
@@ -19,14 +20,16 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::assist::conversation::{Context, Events, Step};
+use crate::assist::panel::{Assistant, Request, same_site};
 use crate::auth::{Pairing, TokenStore, host_allowed, origin_allowed};
 use crate::backend::{
     LARGE_TYPES, LinkError, READ_ONLY_SERVICES, Received, Ros2, Rtm, Subscription, decode_json,
 };
 use crate::params;
 use crate::protocol::{
-    AgentMessage, ClientMessage, Endpoint, ErrorCode, PROTOCOL, ROS2_SERVICE, ROS2_TOPIC, RTM_PORT,
-    RecordedChannel, RtmGraph, Summary,
+    AgentMessage, AssistInfo, ClientMessage, Endpoint, ErrorCode, PROTOCOL, ROS2_SERVICE,
+    ROS2_TOPIC, RTM_PORT, RecordedChannel, RtmGraph, Summary,
 };
 use crate::record::{self, Channel, Format, Recorder, Stats};
 
@@ -74,6 +77,9 @@ pub struct Agent {
     pub tokens: TokenStore,
     /// Shows a new pairing code (origin, code) in the terminal.
     pub show_code: ShowCode,
+    /// The assistant of the editor's AI panel, when started with
+    /// `--assist`.
+    pub assist: Option<Arc<Assistant>>,
 }
 
 impl std::fmt::Debug for Agent {
@@ -132,6 +138,46 @@ struct Session {
     subscriptions: HashMap<u64, JoinHandle<()>>,
     recordings: HashMap<u64, Recording>,
     graph_watch: Option<JoinHandle<()>>,
+    /// The conversations going on, by id: set to stop them.
+    assists: HashMap<u64, Arc<AtomicBool>>,
+}
+
+/// The longest tool result shown in the AI panel, in characters.
+const STEP_RESULT_CHARS: usize = 4000;
+
+/// Sends what a conversation tells to the browser.
+struct Forward {
+    id: u64,
+    out: mpsc::Sender<AgentMessage>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Events for Forward {
+    fn delta(&mut self, text: &str) {
+        let _ = self.out.blocking_send(AgentMessage::AssistDelta {
+            id: self.id,
+            text: text.to_string(),
+        });
+    }
+
+    fn step(&mut self, step: &Step) {
+        let mut result: String = step.result.chars().take(STEP_RESULT_CHARS).collect();
+        if result.len() < step.result.len() {
+            result.push('…');
+        }
+        let _ = self.out.blocking_send(AgentMessage::AssistStep {
+            id: self.id,
+            tool: step.tool.clone(),
+            arguments: step.arguments.clone(),
+            result,
+            is_error: step.is_error,
+        });
+    }
+
+    fn cancelled(&self) -> bool {
+        // The browser went: nobody reads the answer.
+        self.stop.load(Ordering::Relaxed) || self.out.is_closed()
+    }
 }
 
 /// A recording going on: a task per endpoint hands the messages to a
@@ -178,6 +224,7 @@ async fn run(agent: Arc<Agent>, origin: String, socket: WebSocket) {
         subscriptions: HashMap::new(),
         recordings: HashMap::new(),
         graph_watch: None,
+        assists: HashMap::new(),
     };
     while let Some(Ok(m)) = stream.next().await {
         match m {
@@ -196,6 +243,9 @@ async fn run(agent: Arc<Agent>, origin: String, socket: WebSocket) {
     }
     if let Some(t) = s.graph_watch.take() {
         t.abort();
+    }
+    for (_, stop) in s.assists.drain() {
+        stop.store(true, Ordering::Relaxed);
     }
     drop(s);
     let _ = writer.await;
@@ -310,7 +360,73 @@ impl Session {
                 self.replay(id, file, endpoints, from, to, speed, summary)
                     .await
             }
+            ClientMessage::AssistStart {
+                id,
+                text,
+                context,
+                branch,
+            } => {
+                self.assist(id, text, context, branch.unwrap_or(false))
+                    .await
+            }
+            ClientMessage::AssistStop { id } => {
+                if let Some(stop) = self.assists.remove(&id) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
         }
+    }
+
+    /// Starts a conversation of the AI panel on a thread of its own.
+    async fn assist(&mut self, id: u64, text: String, context: Context, branch: bool) {
+        let Some(assistant) = self.agent.assist.clone() else {
+            return self
+                .send(AgentMessage::error(
+                    Some(id),
+                    ErrorCode::AssistOff,
+                    "the agent was not started with --assist",
+                ))
+                .await;
+        };
+        if !same_site(&self.origin, &assistant.server) {
+            return self
+                .send(AgentMessage::error(
+                    Some(id),
+                    ErrorCode::WrongServer,
+                    format!(
+                        "the assistant works on {}; start the agent with --server {} to use it from this page",
+                        assistant.server, self.origin
+                    ),
+                ))
+                .await;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.assists.retain(|_, s| !s.load(Ordering::Relaxed));
+        self.assists.insert(id, stop.clone());
+        let out = self.out.clone();
+        std::thread::spawn(move || {
+            let mut events = Forward {
+                id,
+                out: out.clone(),
+                stop,
+            };
+            let request = Request {
+                text,
+                context,
+                branch,
+            };
+            let m = match assistant.answer(&request, &mut events) {
+                Ok(o) => AgentMessage::AssistDone {
+                    id,
+                    answer: o.transcript.answer,
+                    stopped: o.transcript.stopped,
+                    branch: o.branch,
+                    proposal: o.proposal,
+                },
+                Err(e) => AgentMessage::error(Some(id), ErrorCode::Backend, format!("{e:#}")),
+            };
+            let _ = out.blocking_send(m);
+        });
     }
 
     async fn hello(&mut self, protocol: u32, token: Option<String>) {
@@ -350,6 +466,10 @@ impl Session {
                     } else {
                         s.write_topics.clone()
                     },
+                    assist: self.agent.assist.as_ref().map(|a| {
+                        let (model, server) = a.describe();
+                        AssistInfo { model, server }
+                    }),
                 })
                 .await;
         }

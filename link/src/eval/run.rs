@@ -148,6 +148,7 @@ pub fn run_case(
     let before = read(server, &project).ok().map(|m| m["version"].clone());
     let context = Context {
         project: Some(project.clone()),
+        ..Context::default()
     };
     let transcript = conversation::run(setup, &context, case.request(lang));
     let model = read(server, &project).ok();

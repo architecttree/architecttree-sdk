@@ -5,9 +5,10 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use architecttree_link::assist::conversation::{self, Context, Setup};
+use architecttree_link::assist::conversation::{self, Context, Events, Setup, Step};
 use architecttree_link::assist::guide::GUIDE;
 use architecttree_link::assist::llm::{Llm, Message, Ollama, parse_reply};
+use architecttree_link::assist::panel::{Assistant, Request};
 use architecttree_link::assist::tools::{Profile, ServerMcp, Tools, check_arguments};
 use architecttree_link::eval::cases::{self, Case};
 use architecttree_link::eval::judge::{Outcome, judge, normalize};
@@ -76,13 +77,36 @@ impl FakeOllama {
 
 async fn chat(State(fake): State<FakeOllama>, body: String) -> axum::response::Response {
     let body: Json_ = serde_json::from_str(&body).unwrap();
-    fake.requests.lock().unwrap().push(body);
+    fake.requests.lock().unwrap().push(body.clone());
     let next = fake
         .script
         .lock()
         .unwrap()
         .pop_front()
         .unwrap_or(json!({"role": "assistant", "content": "Nothing more to do."}));
+    if body["stream"] == true {
+        // Ollama's streaming: one JSON object a line, the text in pieces,
+        // the counts on the last (done) one.
+        let content = next["content"].as_str().unwrap_or_default().to_string();
+        let chars: Vec<char> = content.chars().collect();
+        let half = chars.len() / 2;
+        let mut first = next.clone();
+        first["content"] = json!(chars[..half].iter().collect::<String>());
+        let lines = [
+            json!({"message": first, "done": false}),
+            json!({"message": {"role": "assistant", "content": chars[half..].iter().collect::<String>()},
+                   "done": false}),
+            json!({"message": {"role": "assistant", "content": ""}, "done": true,
+                   "prompt_eval_count": 1000, "eval_count": 40, "eval_duration": 2_000_000_000u64}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        use axum::response::IntoResponse;
+        return (
+            [(axum::http::header::CONTENT_TYPE, "application/x-ndjson")],
+            text,
+        )
+            .into_response();
+    }
     Json(json!({
         "message": next,
         "prompt_eval_count": 1000,
@@ -231,6 +255,19 @@ async fn mcp(
                     p.1 += 1;
                     text(json!({"version": p.1}).to_string(), false)
                 }
+                "create_branch" => {
+                    let Some(p) = projects.iter().find(|p| p.0 == project).cloned() else {
+                        return text("not_found".into(), true);
+                    };
+                    // Always the same name, so a scripted model can use it.
+                    let branch = format!("{project}@ai-x");
+                    projects.push((branch.clone(), p.1, p.2));
+                    text(json!({"branch": branch, "version": p.1}).to_string(), false)
+                }
+                "create_proposal" => text(
+                    json!({"number": 7, "title": args["title"], "kind": "proposal"}).to_string(),
+                    false,
+                ),
                 "read_model" => match projects.iter().find(|p| p.0 == project) {
                     Some(p) => text(
                         json!({"version": p.1, "elements": p.2, "relationships": []}).to_string(),
@@ -622,6 +659,7 @@ fn the_loop_calls_tools_until_the_model_answers_and_refuses_bad_calls_without_se
     };
     let context = Context {
         project: Some("tester/p".into()),
+        ..Context::default()
     };
     let t = conversation::run(&setup, &context, "Read the model");
     assert_eq!(t.answer, "Read it.");
@@ -681,6 +719,7 @@ fn the_system_message_names_the_project_and_long_results_are_cut() {
         "Guide.",
         &Context {
             project: Some("me/robot@dev".into()),
+            ..Context::default()
         },
     );
     assert!(m.starts_with("Guide.\n\n"));
@@ -823,4 +862,238 @@ fn run_ids_and_dates_are_formatted() {
     let id = run_id(1_798_070_400);
     assert!(id.starts_with("ev") && id.len() <= 10, "{id}");
     assert_ne!(run_id(1), run_id(2));
+}
+
+/// Keeps what a conversation told as it went; asks to stop after
+/// `stop_after` steps.
+#[derive(Default)]
+struct Recorder {
+    deltas: Vec<String>,
+    steps: Vec<String>,
+    stop_after: Option<usize>,
+}
+
+impl Events for Recorder {
+    fn delta(&mut self, text: &str) {
+        self.deltas.push(text.to_string());
+    }
+    fn step(&mut self, step: &Step) {
+        self.steps.push(step.tool.clone());
+    }
+    fn cancelled(&self) -> bool {
+        self.stop_after.is_some_and(|n| self.steps.len() >= n)
+    }
+}
+
+#[test]
+fn ollama_streams_the_text_in_pieces_and_gives_the_same_reply() {
+    let (fake, url) = FakeOllama::new(vec![
+        say("Hello there."),
+        json!({"role": "assistant", "content": "Let me look.",
+               "tool_calls": [{"function": {"name": "list_projects", "arguments": {}}}]}),
+    ]);
+    let llm = Ollama::new(&url, "fake", 32768);
+    let mut pieces = Vec::new();
+    let reply = llm
+        .chat_stream(&[Message::User("Hi".into())], &[], &mut |t| {
+            pieces.push(t.to_string());
+            true
+        })
+        .unwrap();
+    assert_eq!(reply.content, "Hello there.");
+    assert!(pieces.len() >= 2, "{pieces:?}");
+    assert_eq!(pieces.concat(), "Hello there.");
+    assert_eq!(reply.output_tokens, 40);
+    assert_eq!(reply.prompt_tokens, 1000);
+    assert_eq!(fake.requests.lock().unwrap()[0]["stream"], true);
+
+    let reply = llm
+        .chat_stream(&[Message::User("Hi".into())], &[], &mut |_| true)
+        .unwrap();
+    assert_eq!(reply.content, "Let me look.");
+    assert_eq!(reply.tool_calls.len(), 1);
+    assert_eq!(reply.tool_calls[0].name, "list_projects");
+}
+
+#[test]
+fn the_loop_tells_its_text_and_steps_as_it_goes_and_stops_when_asked() {
+    let (_ollama, url) = FakeOllama::new(vec![
+        tool_call("read_model", json!({"project": "tester/p"})),
+        say("It is empty."),
+    ]);
+    let (_mcp, mcp_url) = FakeMcp::new(false);
+    let server = ServerMcp::new(&mcp_url, Some("atp_test".into()));
+    run::create_project(&server, "p", None).unwrap();
+    let llm = Ollama::new(&url, "fake", 32768);
+    let definitions = Profile::Modeling.select(&server.list().unwrap());
+    let setup = Setup {
+        llm: &llm,
+        tools: &server,
+        definitions: &definitions,
+        guide: GUIDE,
+        max_turns: 5,
+    };
+    let mut events = Recorder::default();
+    let t = conversation::run_with(&setup, &Context::default(), "What is in it?", &mut events);
+    assert_eq!(t.answer, "It is empty.");
+    assert_eq!(events.steps, ["read_model"]);
+    assert_eq!(events.deltas.concat(), "It is empty.");
+    assert!(t.stopped.is_none());
+
+    let (ollama, url) = FakeOllama::new(vec![
+        tool_call("read_model", json!({"project": "tester/p"})),
+        say("Never asked."),
+    ]);
+    let llm = Ollama::new(&url, "fake", 32768);
+    let setup = Setup { llm: &llm, ..setup };
+    let mut events = Recorder {
+        stop_after: Some(1),
+        ..Recorder::default()
+    };
+    let t = conversation::run_with(&setup, &Context::default(), "Read", &mut events);
+    assert_eq!(t.stopped.as_deref(), Some(conversation::STOPPED));
+    assert_eq!(t.turns, 1);
+    assert_eq!(ollama.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn the_system_message_names_the_open_diagram_and_the_chosen_elements() {
+    let m = conversation::system_message(
+        "Guide.",
+        &Context {
+            project: Some("me/robot".into()),
+            diagram: Some("d1".into()),
+            selection: vec!["e1".into(), "e2".into()],
+        },
+    );
+    assert!(m.contains("pass \"me/robot\" as the project argument"));
+    assert!(m.contains("diagram open in the editor is d1"), "{m}");
+    assert!(m.contains("selected in the editor: e1, e2"), "{m}");
+    // Nothing more when the editor tells nothing.
+    assert_eq!(
+        conversation::system_message("Guide.", &Context::default()),
+        "Guide."
+    );
+}
+
+fn assistant(ollama: &str, mcp: &str, log_dir: Option<std::path::PathBuf>) -> Assistant {
+    Assistant {
+        llm: Box::new(Ollama::new(ollama, "fake:7b", 32768)),
+        tools: Box::new(ServerMcp::new(mcp, Some("atp_test".into()))),
+        server: mcp.to_string(),
+        model: "fake:7b".into(),
+        profile: Profile::Modeling,
+        max_turns: 6,
+        log_dir,
+    }
+}
+
+#[test]
+fn the_assistant_works_on_a_branch_and_proposes_what_it_changed() {
+    let (ollama, url) = FakeOllama::new(vec![
+        json!({"role": "assistant", "content": "", "tool_calls": [{"function": {
+            "name": "edit_model",
+            "arguments": {"project": "tester/p@ai-x", "ops": [{"op": "create", "kind": "element",
+                "id": "motor", "data": {"type": "PartDefinition", "name": "Motor", "owner": null,
+                "properties": {}}}]}}}]}),
+        say("Added Motor."),
+    ]);
+    let (mcp, mcp_url) = FakeMcp::new(true);
+    let server = ServerMcp::new(&mcp_url, Some("atp_test".into()));
+    run::create_project(&server, "p", None).unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let a = assistant(&url, &mcp_url, Some(logs.path().to_path_buf()));
+    let request = Request {
+        text: "Add a part def Motor\nplease".into(),
+        context: Context {
+            project: Some("tester/p".into()),
+            ..Context::default()
+        },
+        branch: true,
+    };
+    let outcome = a.answer(&request, &mut Recorder::default()).unwrap();
+    assert_eq!(outcome.transcript.answer, "Added Motor.");
+    let branch = outcome.branch.clone().unwrap();
+    assert_eq!(branch, "tester/p@ai-x");
+    assert_eq!(outcome.proposal, Some(7));
+    let calls = mcp.calls.lock().unwrap().clone();
+    let (_, made) = calls.iter().find(|(n, _)| n == "create_branch").unwrap();
+    assert_eq!(made["project"], "tester/p");
+    assert!(made["name"].as_str().unwrap().starts_with("ai-"), "{made}");
+    let (_, proposed) = calls.iter().find(|(n, _)| n == "create_proposal").unwrap();
+    assert_eq!(proposed["project"], "tester/p");
+    assert_eq!(proposed["source"], branch.as_str());
+    assert_eq!(proposed["title"], "AI: Add a part def Motor");
+    assert!(proposed["body"].as_str().unwrap().contains("Added Motor."));
+    // The model was told to work on the branch.
+    let first = ollama.requests.lock().unwrap()[0].clone();
+    assert!(
+        first["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("pass \"{branch}\" as the project argument"))
+    );
+    // One line a conversation in the log.
+    let files: Vec<_> = std::fs::read_dir(logs.path()).unwrap().collect();
+    assert_eq!(files.len(), 1);
+    let text = std::fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    let line: Json_ = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(line["request"], "Add a part def Motor\nplease");
+    assert_eq!(line["model"], "fake:7b");
+    assert_eq!(line["project"], branch.as_str());
+    assert_eq!(line["transcript"]["answer"], "Added Motor.");
+}
+
+#[test]
+fn the_assistant_proposes_nothing_when_nothing_changed_and_keeps_no_log_unless_asked() {
+    let (ollama, url) = FakeOllama::new(vec![say("It has no parts.")]);
+    let (mcp, mcp_url) = FakeMcp::new(true);
+    let server = ServerMcp::new(&mcp_url, Some("atp_test".into()));
+    run::create_project(&server, "p", None).unwrap();
+    let a = assistant(&url, &mcp_url, None);
+    let outcome = a
+        .answer(
+            &Request {
+                text: "Which parts?".into(),
+                context: Context {
+                    project: Some("tester/p".into()),
+                    ..Context::default()
+                },
+                branch: true,
+            },
+            &mut Recorder::default(),
+        )
+        .unwrap();
+    assert_eq!(outcome.transcript.answer, "It has no parts.");
+    assert!(outcome.branch.is_some());
+    assert_eq!(outcome.proposal, None);
+    assert_eq!(mcp.called("create_proposal"), 0);
+    // The server's guide is the system message.
+    let first = ollama.requests.lock().unwrap()[0].clone();
+    assert!(
+        first["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Server guide.")
+    );
+
+    // Without a branch the project itself is worked on.
+    let (_ollama, url) = FakeOllama::new(vec![say("Fine.")]);
+    let a = assistant(&url, &mcp_url, None);
+    let outcome = a
+        .answer(
+            &Request {
+                text: "Hi".into(),
+                context: Context {
+                    project: Some("tester/p".into()),
+                    ..Context::default()
+                },
+                branch: false,
+            },
+            &mut Recorder::default(),
+        )
+        .unwrap();
+    assert_eq!(outcome.branch, None);
+    assert_eq!(mcp.called("create_branch"), 1);
 }

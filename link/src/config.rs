@@ -36,6 +36,26 @@ pub struct FileConfig {
     /// The ArchitectTree server `compare_model` reads models from (else
     /// <https://architecttree.com>).
     pub server: Option<String>,
+    /// Answer the editor's AI panel with a model on Ollama.
+    pub assist: bool,
+    /// The model of the AI panel, as `ollama list` names it.
+    pub model: Option<String>,
+    /// Where Ollama listens (else <http://127.0.0.1:11434>).
+    pub ollama: Option<String>,
+    /// Keep the AI panel's conversations in
+    /// `~/architecttree-llm/logs/`.
+    pub assist_log: bool,
+}
+
+/// Where the AI panel's conversations are kept when asked:
+/// `architecttree-llm/logs` in the home folder (with the training data of
+/// docs/design/local-llm.md, 23c), else in the current one.
+pub fn default_log_dir() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join("architecttree-llm").join("logs")
 }
 
 /// The default folder of recordings: `architecttree-recordings` in the
@@ -88,5 +108,9 @@ mod tests {
         assert_eq!(c.write_topics, ["/cmd_vel"]);
         assert_eq!(c.msg_dirs, [PathBuf::from("/opt/msgs")]);
         assert!(toml::from_str::<FileConfig>("unknown = 1").is_err());
+        let c: FileConfig =
+            toml::from_str("assist = true\nmodel = \"qwen3:30b\"\nassist-log = true\n").unwrap();
+        assert!(c.assist && c.assist_log);
+        assert_eq!(c.model.as_deref(), Some("qwen3:30b"));
     }
 }

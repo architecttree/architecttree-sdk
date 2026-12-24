@@ -345,6 +345,72 @@
               "type": "boolean"
             }
           }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id",
+            "text",
+            "context"
+          ],
+          "additionalProperties": false,
+          "description": "Asks the assistant (an agent started with --assist); the conversation comes as assist_delta and assist_step, its end as assist_done.",
+          "properties": {
+            "op": {
+              "const": "assist_start"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "text": {
+              "description": "The request, as the person wrote it.",
+              "type": "string"
+            },
+            "context": {
+              "description": "What the editor shows.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "project": {
+                  "description": "owner/slug or owner/slug@branch.",
+                  "type": "string"
+                },
+                "diagram": {
+                  "description": "The open diagram's id.",
+                  "type": "string"
+                },
+                "selection": {
+                  "description": "The selected elements' ids.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "branch": {
+              "description": "Work on a new branch and open a change proposal of what changed.",
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id"
+          ],
+          "additionalProperties": false,
+          "description": "Stops a conversation; it ends with assist_done.",
+          "properties": {
+            "op": {
+              "const": "assist_stop"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            }
+          }
         }
       ]
     },
@@ -511,6 +577,23 @@
               "type": "array",
               "items": {
                 "type": "string"
+              }
+            },
+            "assist": {
+              "description": "When the agent was started with --assist: the model and the ArchitectTree server it works on.",
+              "type": "object",
+              "required": [
+                "model",
+                "server"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "model": {
+                  "type": "string"
+                },
+                "server": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -722,7 +805,9 @@
                 "not_found",
                 "unsupported_endpoint",
                 "timeout",
-                "backend"
+                "backend",
+                "assist_off",
+                "wrong_server"
               ]
             },
             "message": {
@@ -895,6 +980,93 @@
             "messages": {
               "type": "integer",
               "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id",
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "A piece of the model's text in a conversation.",
+          "properties": {
+            "op": {
+              "const": "assist_delta"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id",
+            "tool",
+            "arguments",
+            "result",
+            "isError"
+          ],
+          "additionalProperties": false,
+          "description": "A tool call of a conversation, made or refused.",
+          "properties": {
+            "op": {
+              "const": "assist_step"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "arguments": {},
+            "result": {
+              "description": "What it gave (cut), or why it was not called.",
+              "type": "string"
+            },
+            "isError": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "id",
+            "answer"
+          ],
+          "additionalProperties": false,
+          "description": "A conversation ended.",
+          "properties": {
+            "op": {
+              "const": "assist_done"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "answer": {
+              "type": "string"
+            },
+            "stopped": {
+              "description": "Why it ended before the model finished; \"stopped\" when asked to.",
+              "type": "string"
+            },
+            "branch": {
+              "description": "The branch worked on, owner/slug@name.",
+              "type": "string"
+            },
+            "proposal": {
+              "description": "The number of the change proposal opened.",
+              "type": "integer",
+              "minimum": 1
             }
           }
         }

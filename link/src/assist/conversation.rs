@@ -1,7 +1,7 @@
 //! The conversation loop: the model answers, the tools it calls are
 //! called and their results given back, until it answers without calling
-//! any (or the turns run out). The evaluation and, later, the editor's AI
-//! panel go through this same loop, so what is measured is what is used.
+//! any (or the turns run out). The evaluation and the editor's AI panel
+//! go through this same loop, so what is measured is what is used.
 
 use std::time::{Duration, Instant};
 
@@ -18,12 +18,41 @@ pub const DEFAULT_MAX_TURNS: usize = 24;
 /// context.
 pub const MAX_RESULT_CHARS: usize = 24_000;
 
+/// Why a conversation ended when the person stopped it.
+pub const STOPPED: &str = "stopped";
+
 /// What the conversation is about.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Context {
     /// The project to work on (`owner/slug` or `owner/slug@branch`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The diagram open in the editor (its id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagram: Option<String>,
+    /// The elements selected in the editor (their ids).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection: Vec<String>,
 }
+
+/// What a conversation tells as it goes (the editor's AI panel shows it),
+/// and whether to stop.
+pub trait Events {
+    /// A piece of the model's text.
+    fn delta(&mut self, _text: &str) {}
+    /// A tool call, made or refused.
+    fn step(&mut self, _step: &Step) {}
+    /// Whether the person asked to stop.
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+
+/// Tells nothing and never stops.
+pub struct Quiet;
+
+impl Events for Quiet {}
 
 /// The setting of a conversation.
 pub struct Setup<'a> {
@@ -91,7 +120,7 @@ impl Transcript {
     /// Tokens written a second, when known.
     pub fn tokens_per_second(&self) -> Option<f64> {
         let s = self.generation.as_secs_f64();
-        (s > 0.0).then(|| self.output_tokens as f64 / s)
+        (s > 0.0).then_some(self.output_tokens as f64 / s)
     }
 }
 
@@ -105,12 +134,24 @@ mod seconds {
 
 /// The system message: the guide, and what the conversation is about.
 pub fn system_message(guide: &str, context: &Context) -> String {
-    match &context.project {
-        Some(p) => format!(
-            "{guide}\n\nThe project to work on is {p}: pass \"{p}\" as the project argument of the tools."
-        ),
-        None => guide.to_string(),
+    let mut m = guide.to_string();
+    if let Some(p) = &context.project {
+        m.push_str(&format!(
+            "\n\nThe project to work on is {p}: pass \"{p}\" as the project argument of the tools."
+        ));
     }
+    if let Some(d) = &context.diagram {
+        m.push_str(&format!(
+            "\n\nThe diagram open in the editor is {d} (its id)."
+        ));
+    }
+    if !context.selection.is_empty() {
+        m.push_str(&format!(
+            "\n\nThese elements are selected in the editor: {} (ids). \"This\" or \"these\" in the request mean them.",
+            context.selection.join(", ")
+        ));
+    }
+    m
 }
 
 /// Cuts `text` to [`MAX_RESULT_CHARS`].
@@ -126,6 +167,17 @@ pub fn cut(text: &str) -> String {
 
 /// Runs a conversation on `request` and returns how it went.
 pub fn run(setup: &Setup<'_>, context: &Context, request: &str) -> Transcript {
+    run_with(setup, context, request, &mut Quiet)
+}
+
+/// Runs a conversation, telling `events` its text and tool calls as they
+/// come, and stopping when `events` asks to.
+pub fn run_with(
+    setup: &Setup<'_>,
+    context: &Context,
+    request: &str,
+    events: &mut dyn Events,
+) -> Transcript {
     let started = Instant::now();
     let mut transcript = Transcript::default();
     let mut messages = vec![
@@ -133,13 +185,27 @@ pub fn run(setup: &Setup<'_>, context: &Context, request: &str) -> Transcript {
         Message::User(request.to_string()),
     ];
     loop {
+        if events.cancelled() {
+            transcript.stopped = Some(STOPPED.to_string());
+            break;
+        }
         if transcript.turns >= setup.max_turns {
             transcript.stopped = Some(format!("no answer after {} turns", setup.max_turns));
             break;
         }
         transcript.turns += 1;
-        let reply = match setup.llm.chat(&messages, setup.definitions) {
+        let reply = setup
+            .llm
+            .chat_stream(&messages, setup.definitions, &mut |text| {
+                events.delta(text);
+                !events.cancelled()
+            });
+        let reply = match reply {
             Ok(r) => r,
+            Err(_) if events.cancelled() => {
+                transcript.stopped = Some(STOPPED.to_string());
+                break;
+            }
             Err(e) => {
                 transcript.stopped = Some(format!("the model failed: {e:#}"));
                 break;
@@ -158,6 +224,14 @@ pub fn run(setup: &Setup<'_>, context: &Context, request: &str) -> Transcript {
         });
         let mut failed = None;
         for call in &reply.tool_calls {
+            if events.cancelled() {
+                // The calls left are answered so the model could go on.
+                messages.push(Message::Tool {
+                    name: call.name.clone(),
+                    content: "Not called: the person stopped the conversation.".to_string(),
+                });
+                continue;
+            }
             let step = call_tool(setup, &call.name, &call.arguments, call.raw.as_deref());
             let step = match step {
                 Ok(s) => s,
@@ -170,6 +244,7 @@ pub fn run(setup: &Setup<'_>, context: &Context, request: &str) -> Transcript {
                 name: call.name.clone(),
                 content: step.result.clone(),
             });
+            events.step(&step);
             transcript.steps.push(step);
         }
         if failed.is_some() {

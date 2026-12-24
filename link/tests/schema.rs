@@ -41,6 +41,9 @@ fn client_messages_of_the_schema_are_read() {
         json!({"op": "record", "id": 11, "name": "run", "endpoints": [{"kind": "ros2.topic", "name": "/scan"}]}),
         json!({"op": "record_stop", "id": 11}),
         json!({"op": "recordings", "id": 12}),
+        json!({"op": "assist_start", "id": 14, "text": "Add a motor", "context": {"project": "me/robot@dev", "diagram": "d1", "selection": ["e1"]}, "branch": true}),
+        json!({"op": "assist_start", "id": 15, "text": "Hi", "context": {}}),
+        json!({"op": "assist_stop", "id": 14}),
         json!({"op": "replay", "id": 13, "file": "run-20261211-101500.mcap", "endpoints": ["/scan"], "from": 1.5, "to": 2.5, "speed": 2, "summary": false}),
     ] {
         let errors: Vec<String> = v.iter_errors(&m).map(|e| e.to_string()).collect();
@@ -58,6 +61,8 @@ fn wrong_client_messages_are_refused_by_both() {
         json!({"op": "subscribe", "id": 7}),
         json!({"op": "graph", "extra": 1}),
         json!({"op": "unsubscribe", "id": -1}),
+        json!({"op": "assist_start", "id": 1, "context": {}}),
+        json!({"op": "assist_start", "id": 1, "text": "x", "context": {"extra": 1}}),
     ] {
         assert!(!v.is_valid(&m), "{m}");
         assert!(

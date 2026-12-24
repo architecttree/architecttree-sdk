@@ -1,6 +1,7 @@
 //! The language model: Ollama's `/api/chat` with tool calls
 //! (<https://github.com/ollama/ollama/blob/main/docs/api.md>), one
-//! request a turn, without streaming.
+//! request a turn: whole for the evaluation, streamed for the editor's
+//! AI panel.
 
 use std::time::Duration;
 
@@ -94,6 +95,22 @@ pub trait Llm {
     /// The model's next turn after `messages`, with `tools` (MCP tool
     /// definitions: name, description, inputSchema) to choose from.
     fn chat(&self, messages: &[Message], tools: &[Json]) -> anyhow::Result<Reply>;
+
+    /// The same turn, giving the text to `on_text` piece by piece as it
+    /// is written; `on_text` answers false to stop (then an `Err`). By
+    /// default the whole text at once.
+    fn chat_stream(
+        &self,
+        messages: &[Message],
+        tools: &[Json],
+        on_text: &mut dyn FnMut(&str) -> bool,
+    ) -> anyhow::Result<Reply> {
+        let reply = self.chat(messages, tools)?;
+        if !reply.content.is_empty() && !on_text(&reply.content) {
+            anyhow::bail!("stopped");
+        }
+        Ok(reply)
+    }
 }
 
 /// A model served by Ollama.
@@ -130,8 +147,12 @@ impl Ollama {
         self
     }
 
-    /// The request body for `messages` and `tools`.
+    /// The request body for `messages` and `tools`, not streamed.
     pub fn request(&self, messages: &[Message], tools: &[Json]) -> Json {
+        self.body(messages, tools, false)
+    }
+
+    fn body(&self, messages: &[Message], tools: &[Json], stream: bool) -> Json {
         let mut options = json!({"num_ctx": self.num_ctx});
         if let Some(t) = self.temperature {
             options["temperature"] = json!(t);
@@ -140,7 +161,7 @@ impl Ollama {
             "model": self.model,
             "messages": messages.iter().map(Message::to_json).collect::<Vec<_>>(),
             "tools": tools.iter().map(ollama_tool).collect::<Vec<_>>(),
-            "stream": false,
+            "stream": stream,
             "options": options,
         })
     }
@@ -232,22 +253,39 @@ pub fn parse_reply(body: &Json) -> anyhow::Result<Reply> {
     })
 }
 
-impl Llm for Ollama {
-    fn chat(&self, messages: &[Message], tools: &[Json]) -> anyhow::Result<Reply> {
+/// Adds a piece of a streamed answer (one line of Ollama's) to `reply`:
+/// its text, tool calls and, on the last piece, the counts. The piece's
+/// text, and whether it was the last.
+pub fn add_piece(reply: &mut Reply, piece: &Json) -> anyhow::Result<(String, bool)> {
+    if let Some(e) = piece.get("error") {
+        anyhow::bail!("{}", e.as_str().unwrap_or(&e.to_string()));
+    }
+    let part = parse_reply(piece)?;
+    reply.content.push_str(&part.content);
+    reply.tool_calls.extend(part.tool_calls);
+    reply.prompt_tokens += part.prompt_tokens;
+    reply.output_tokens += part.output_tokens;
+    reply.generation += part.generation;
+    Ok((part.content, piece["done"] == true))
+}
+
+impl Ollama {
+    fn post(
+        &self,
+        messages: &[Message],
+        tools: &[Json],
+        stream: bool,
+    ) -> anyhow::Result<ureq::http::Response<ureq::Body>> {
         let url = format!("{}/api/chat", self.url);
         let mut response = self
             .agent
             .post(&url)
             .header("Content-Type", "application/json")
-            .send(self.request(messages, tools).to_string())
+            .send(self.body(messages, tools, stream).to_string())
             .map_err(|e| anyhow::anyhow!("{url}: {e} (is Ollama running?)"))?;
         let status = response.status();
-        let body = response
-            .body_mut()
-            .with_config()
-            .limit(64 * 1024 * 1024)
-            .read_to_string()?;
         if !status.is_success() {
+            let body = response.body_mut().read_to_string().unwrap_or_default();
             let hint = if status == 404 {
                 format!(" (is the model pulled? ollama pull {})", self.model)
             } else {
@@ -255,6 +293,45 @@ impl Llm for Ollama {
             };
             anyhow::bail!("{url}: HTTP {status}: {body}{hint}");
         }
+        Ok(response)
+    }
+}
+
+impl Llm for Ollama {
+    fn chat(&self, messages: &[Message], tools: &[Json]) -> anyhow::Result<Reply> {
+        let mut response = self.post(messages, tools, false)?;
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024 * 1024)
+            .read_to_string()?;
         parse_reply(&serde_json::from_str(&body)?)
+    }
+
+    fn chat_stream(
+        &self,
+        messages: &[Message],
+        tools: &[Json],
+        on_text: &mut dyn FnMut(&str) -> bool,
+    ) -> anyhow::Result<Reply> {
+        use std::io::BufRead as _;
+        let response = self.post(messages, tools, true)?;
+        let reader = std::io::BufReader::new(response.into_body().into_reader());
+        let mut reply = Reply::default();
+        for line in reader.lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (text, done) = add_piece(&mut reply, &serde_json::from_str(&line)?)?;
+            // Dropping the response closes the connection: Ollama stops.
+            if !text.is_empty() && !on_text(&text) {
+                anyhow::bail!("stopped");
+            }
+            if done {
+                break;
+            }
+        }
+        Ok(reply)
     }
 }

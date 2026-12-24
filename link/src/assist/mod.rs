@@ -7,4 +7,5 @@
 pub mod conversation;
 pub mod guide;
 pub mod llm;
+pub mod panel;
 pub mod tools;
