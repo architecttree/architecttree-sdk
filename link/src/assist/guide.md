@@ -10,6 +10,7 @@ SysML v2 in short (use these metaclass names as element types):
 - StateDefinition / StateUsage with TransitionUsage between states; ActionDefinition / ActionUsage with SuccessionAsUsage (`first a then b;`).
 - Specialization: `part def Car :> Vehicle;`.
 - Redefinition and subsetting of usages: in `part def SportsCar :> Vehicle { attribute :>> mass = 1200; part frontWheels :> wheels [2]; }` the attribute mass of SportsCar (with defaultValue 1200) has a Redefinition to Vehicle::mass, and frontWheels a Subsetting to Vehicle::wheels. `::>` (ReferenceSubsetting) references another usage.
+- Allocation maps the logical to the physical: `allocate logical.computeTorque to physical.ecu;` is an AllocationUsage from the action computeTorque to the part ecu (source_via logical, target_via physical). Name and type it with `allocation toEcu : SoftwareToHardware allocate logical.controller to physical.ecu;` (properties.name, and data.definition an AllocationDefinition, `allocation def SoftwareToHardware;`). `perform action` is different: the part itself performs the action.
 
 How to work:
 1. Read first: read_model (format "sysml" for an overview, format "json" for the ids needed to change existing items).
