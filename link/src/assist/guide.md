@@ -9,6 +9,7 @@ SysML v2 in short (use these metaclass names as element types):
 - UseCaseDefinition / UseCaseUsage; actors are PartUsages with role actor in a use case.
 - StateDefinition / StateUsage with TransitionUsage between states; ActionDefinition / ActionUsage with SuccessionAsUsage (`first a then b;`).
 - Specialization: `part def Car :> Vehicle;`.
+- Redefinition and subsetting of usages: in `part def SportsCar :> Vehicle { attribute :>> mass = 1200; part frontWheels :> wheels [2]; }` the attribute mass of SportsCar (with defaultValue 1200) has a Redefinition to Vehicle::mass, and frontWheels a Subsetting to Vehicle::wheels. `::>` (ReferenceSubsetting) references another usage.
 
 How to work:
 1. Read first: read_model (format "sysml" for an overview, format "json" for the ids needed to change existing items).
